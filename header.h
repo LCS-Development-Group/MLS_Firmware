@@ -1,0 +1,203 @@
+#pragma once
+
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "driver/gpio.h"
+#include "driver/rmt_tx.h"
+#include "driver/rmt_encoder.h"
+#include "button.h"
+#include "i2cdev.h"
+
+
+/*stepper*/
+
+/*a4988 current limit calculation
+Rsense = 68 mOhm
+Stepper Imax = 1.7 A
+Driver Imax = 2 A
+set Imax = 1 A
+
+Vref = 8*Rsense*Imaxs
+Vref = 0.544 V
+Set Vref = 0.523 V (Imax 0.961 A)
+*/
+
+/*settings*/
+#define TABLE_SCREW_MM          10.0f
+#define TABLE_START_MARGIN_MM   2.5f
+#define TABLE_END_MARGIN_MM     2.5f
+#define TABLE_FULL_LEN_MM       25.0f
+
+#define STP_OSC_DEF_FREQ_HZ     2.5f
+#define STP_OSC_MIN_FREQ_HZ     0.25f
+#define STP_OSC_MAX_FREQ_HZ     10.0f
+
+#define STP_OSC_DEF_AMPL_MM     5.0f
+#define STP_OSC_MIN_AMPL_MM     0.5f
+#define STP_OSC_MAX_AMPL_MM     (TABLE_FULL_LEN_MM-TABLE_SCREW_MM-TABLE_START_MARGIN_MM-TABLE_END_MARGIN_MM)
+
+#define STP_OSC_FREQ_CREMENT_HZ 0.5f
+#define STP_OSC_AMPL_CREMENT_MM 0.5f
+
+
+
+
+#define STEP_GPIO   GPIO_NUM_5
+#define DIR_GPIO    GPIO_NUM_4
+#define MS1_GPIO    GPIO_NUM_15
+#define MS2_GPIO    GPIO_NUM_7
+#define MS3_GPIO    GPIO_NUM_6
+#define EN_GPIO     GPIO_NUM_16
+
+#define USTEP_MULT          16
+#define PINION_CIRC         47.123f
+#define FULLSTEPS_PER_ROT   200
+
+
+// void set_uStep(uint8_t uStep);
+
+// uint32_t distance_to_uSteps(float distance_mm);
+// void move_blocking(bool direction, uint32_t total_uSteps, uint16_t step_time_us);
+// void oscilate(float frequency, float amplitude);
+// void simple_move(bool direction, float distance_mm, uint16_t step_time_us);
+
+extern TaskHandle_t task_STEP_handle;
+void task_stepper(void *args);
+void stepper_init();
+
+#define STP_NTCODE_START_OSC        0
+#define STP_NTCODE_STOP_OSC         1
+#define STP_NTCODE_UPDATE_OSC       2
+#define STP_NTCODE_MOVE_TO_CENTER   3
+#define STP_NTCODE_MOVE_TO_START    4
+#define STP_NTCODE_ENABLE           5
+#define STP_NTCODE_DISABLE          6
+#define STP_NTCODE_DEBUG            7
+#define STP_NTCODE_SET_IDLE         8
+
+extern rmt_channel_handle_t rmt_tx;
+extern rmt_tx_channel_config_t rmt_cfg;
+extern rmt_encoder_handle_t copy_encoder;
+extern rmt_copy_encoder_config_t copy_encoder_config;
+
+extern rmt_symbol_word_t single_step;
+enum stepper_state_t {STEP_STATE_IDLE, STEP_STATE_DISABLED, STEP_STATE_MOVE_TO_POINT, STEP_STATE_OSCILATING};
+enum direction_t{DIR_FORWARD, DIR_BACKWARD};
+typedef struct{
+    float frequency;
+    float amplitude;
+    bool scheduled_update;
+    uint16_t step_time_us;
+    direction_t current_dir;
+    uint32_t total_steps;
+    SemaphoreHandle_t mutex;
+    bool stop_cond;
+
+}osc_profile_t;
+extern osc_profile_t global_osc_profile;
+
+
+#define STP_OSC_DELTA_START_ENC_THR     4
+#define STP_ENC_PER_USTEP               ((float)4096/(FULLSTEPS_PER_ROT*USTEP_MULT)) //for 16usteppin this is 1.28f
+class stepper_t
+{
+    SemaphoreHandle_t mutex;
+    stepper_state_t state;
+    bool enabled;
+    osc_profile_t *osc_profile;
+    i2c_dev_t* enc;
+    uint16_t osc_start_pos_enc;
+    int16_t osc_delta_start_pos_enc;
+
+public:
+    stepper_t(osc_profile_t *_osc_profile, i2c_dev_t* _enc);
+    void start_oscillations();
+    void stop_oscillations();
+    void continue_osc();
+    void schedule_update_osc();
+
+    //those two replaced later
+    void move_to_center_from_start();
+    void move_to_start_from_center();
+
+    void move(float distance, direction_t direction, uint16_t step_time_us);
+    void set_enabled(bool enabled);
+    void set_direction(direction_t direction);
+
+    void set_idle_state() {state=STEP_STATE_IDLE;}
+
+    SemaphoreHandle_t get_mutex() const {return mutex;}
+    stepper_state_t get_state() const {return state;}
+    int16_t get_osc_delta_pos_enc() const {return osc_delta_start_pos_enc;}
+
+
+private:
+    uint32_t distance_to_uSteps(float distance_mm);
+    uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
+    void update_oscillations();
+};
+extern stepper_t *stepper;
+
+/*interface*/
+
+#define INT_SW_P_PIN    GPIO_NUM_12
+#define INT_SW_O_PIN    GPIO_NUM_11
+#define INT_SW_N_PIN    GPIO_NUM_10
+
+extern TaskHandle_t task_INT_handle;
+void task_interface(void*args);
+void interface_init();
+
+#define INT_SW_P_NTCODE_CLICK   0
+#define INT_SW_P_NTCODE_PRESS   1
+#define INT_SW_O_NTCODE_CLICK   2
+#define INT_SW_O_NTCODE_PRESS   3
+#define INT_SW_N_NTCODE_CLICK   4
+#define INT_SW_N_NTCODE_PRESS   5
+
+typedef void (*menu_action_t)();
+
+struct menu_entry_t{
+    const char *title;
+    menu_action_t p_click_handler;
+    menu_action_t o_click_handler;
+    menu_action_t n_click_handler;
+    menu_action_t on_select;
+};
+extern const menu_entry_t menu[];
+
+
+/*AS5600 Encoder*/
+#define ENC_ADDR        0x36
+#define ENC_I2C_PORT    I2C_NUM_0
+#define I2C0_SDA        GPIO_NUM_13
+#define I2C0_SCL        GPIO_NUM_14
+esp_err_t as56_init_dev(i2c_dev_t *dev, uint8_t addr, i2c_port_t port, gpio_num_t SDA_pin, gpio_num_t SCL_pin);
+
+
+/*
+bit 5 - 1 magnet detected
+bit 4 - 1 magnet too weak
+bit 3 - 1 magnet too strong
+
+*status is 0xff on error
+*/
+esp_err_t as56_get_status(i2c_dev_t *dev, uint8_t* status);
+#define AS5600_REG_STATUS       0x0B
+
+enum as56_SF_t{SF16, SF8, SF4, SF2};//higher number = lower jitter = longer latency
+esp_err_t as56_set_SF(i2c_dev_t *dev, as56_SF_t SF_settings);
+#define AS5600_REG_CONFIG       0x07//MSB, LSB is 0x08
+
+/*
+gets the measured value of the engle in 0-4092 ticks (raw 12-bit value)
+raw_angle_ticks is 0xffff on error
+*/
+esp_err_t as56_get_raw_angle(i2c_dev_t *dev, uint16_t* raw_angle_ticks);
+#define AS5600_REG_RAW_ANGLE    0x0C//MSB, LSB is 0x0D
+
+esp_err_t encoder_init();
+extern i2c_dev_t enc_dev;
+extern as56_SF_t enc_sf;

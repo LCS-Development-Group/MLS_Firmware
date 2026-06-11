@@ -1,0 +1,50 @@
+}
+
+// /*
+// Start oscilating a the given frequency. Position at call marks minimal distance from absolute 0.
+// arguments:
+//     frequency [Hz] - inverse of period movement
+//     amplitude [mm] - maximum distance from minimal position
+// */
+// void oscilate(float frequency, float amplitude)
+// {
+//     uint32_t total_uSteps=distance_to_uSteps(amplitude);
+//     float step_time=1000000.0f/(2.0f*frequency*(float)total_uSteps);
+//     uint16_t step_time_us=(uint16_t)(step_time+0.5f);
+//     while(true)
+//     {
+//         move_blocking(1, total_uSteps, step_time_us);
+//         move_blocking(0, total_uSteps, step_time_us);
+//         vTaskDelay(pdMS_TO_TICKS(1));//to be removed
+//     }
+// }
+
+// void move_blocking(bool direction, uint32_t total_uSteps, uint16_t step_time_us)
+// {
+//     if(step_time_us<2) step_time_us=2;
+
+//     single_step.duration0=step_time_us/2;
+//     single_step.duration1=step_time_us-single_step.duration0;//trust me it makes sense
+
+//     rmt_transmit_config_t rmt_tx_cfg={};
+//     rmt_tx_cfg.loop_count=total_uSteps;
+
+//     gpio_set_level(DIR_GPIO, direction);
+//     vTaskDelay(pdMS_TO_TICKS(1));
+//     rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg);
+//     rmt_tx_wait_all_done(rmt_tx, -1);
+// }
+
+// uint32_t distance_to_uSteps(float distance_mm)
+// {
+//     float steps=(distance_mm*FULLSTEPS_PER_ROT*USTEP_MULT)/PINION_CIRC;
+//     return (uint32_t)(steps + 0.5f);
+// }
+
+// void simple_move(bool direction, float distance_mm, uint16_t step_time_us)
+// {
+//     uint32_t total_uSteps=distance_to_uSteps(distance_mm);
+//     move_blocking(direction, total_uSteps, step_time_us);//slow
+//     vTaskDelay(pdMS_TO_TICKS(1));//to be removed
+// }
+

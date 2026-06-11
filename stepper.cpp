@@ -1,0 +1,341 @@
+#include "header.h"
+
+void set_uStep(uint8_t uStep);
+//RMT finish cb
+extern "C" bool IRAM_ATTR rmt_tx_done_cb(rmt_channel_handle_t tx_chan, const rmt_tx_done_event_data_t *edata, void *user_ctx)
+{
+    BaseType_t high_task_wakeup=pdFALSE;
+    xTaskNotifyIndexedFromISR(task_STEP_handle, 0, STP_NTCODE_SET_IDLE, eSetValueWithOverwrite, &high_task_wakeup);
+    return high_task_wakeup==pdTRUE;
+}
+
+rmt_channel_handle_t rmt_tx=NULL;
+rmt_tx_channel_config_t rmt_cfg={};
+rmt_encoder_handle_t copy_encoder=NULL;
+rmt_copy_encoder_config_t copy_encoder_config={};
+
+//one step template
+rmt_symbol_word_t single_step={
+    .duration0=1,
+    .level0=1,
+    .duration1=1,
+    .level1=0,
+};
+
+osc_profile_t global_osc_profile;
+stepper_t *stepper;
+
+void task_stepper(void *args)
+{
+    uint32_t ntcode=0xffff;
+    while(true)
+    {
+        xTaskNotifyWaitIndexed(0, 0x00, 0xff, &ntcode, portMAX_DELAY);
+        xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+        switch(ntcode)
+        {
+        case STP_NTCODE_SET_IDLE:
+            if(stepper->get_state()==STEP_STATE_OSCILATING)
+            {
+                stepper->continue_osc();
+                //ESP_LOGI("STP", "%d", stepper->get_osc_delta_pos_enc());
+            }
+            else
+            {
+                //ESP_LOGI("STEP", "set idle");
+                stepper->set_idle_state();
+            }
+            break;
+
+        case STP_NTCODE_START_OSC:
+            stepper->start_oscillations();
+            
+            break;
+
+        case STP_NTCODE_STOP_OSC:
+            stepper->stop_oscillations();
+            break;
+            
+        case STP_NTCODE_UPDATE_OSC:
+            stepper->schedule_update_osc();
+        
+            break;
+            
+        case STP_NTCODE_MOVE_TO_CENTER:
+            break;
+            
+        case STP_NTCODE_MOVE_TO_START:
+            break;
+            
+        case STP_NTCODE_ENABLE:
+            //ESP_LOGI("STEP", "set enabled");
+            stepper->set_enabled(true);
+            break;
+            
+        case STP_NTCODE_DISABLE:
+            //ESP_LOGI("STEP", "set disabled");
+            stepper->set_enabled(false);
+            break;
+
+        case STP_NTCODE_DEBUG:
+            //ESP_LOGI("STEP", "debug: move");
+            stepper->move(10.0f, DIR_FORWARD, 1000);
+            break;
+            
+        
+        default:
+            break;
+        }
+        xSemaphoreGive(stepper->get_mutex());
+    }
+}
+
+void stepper_init()
+{
+    //gpio setup
+    gpio_config_t out_gpio_conf={
+        .pin_bit_mask=
+        (1ULL<<DIR_GPIO)    |
+        (1ULL<<MS1_GPIO)    |
+        (1ULL<<MS2_GPIO)    |
+        (1ULL<<MS3_GPIO)    |
+        (1ULL<<EN_GPIO),
+        .mode=GPIO_MODE_OUTPUT,             
+        .pull_up_en=GPIO_PULLUP_DISABLE,    
+        .pull_down_en=GPIO_PULLDOWN_DISABLE,
+        .intr_type=GPIO_INTR_DISABLE        
+    };
+    ESP_ERROR_CHECK(gpio_config(&out_gpio_conf));
+
+    //rmt channel config
+    rmt_cfg.gpio_num=STEP_GPIO;
+    rmt_cfg.clk_src=RMT_CLK_SRC_DEFAULT;
+    rmt_cfg.resolution_hz=1000000;
+    rmt_cfg.mem_block_symbols=64; //how many unique step templates (64minimum)
+    rmt_cfg.trans_queue_depth=10;  //how many unique step sequance calls
+
+    ESP_ERROR_CHECK(rmt_new_tx_channel(&rmt_cfg, &rmt_tx));
+
+    ESP_ERROR_CHECK(rmt_new_copy_encoder(&copy_encoder_config, &copy_encoder));
+
+    rmt_tx_event_callbacks_t cbs={
+        .on_trans_done=rmt_tx_done_cb,
+    };
+    ESP_ERROR_CHECK(rmt_tx_register_event_callbacks(rmt_tx, &cbs, NULL));
+    ESP_ERROR_CHECK(rmt_enable(rmt_tx));
+
+    set_uStep(USTEP_MULT);
+
+    if(STP_OSC_MAX_AMPL_MM<STP_OSC_DEF_AMPL_MM) global_osc_profile.amplitude=STP_OSC_MAX_AMPL_MM;
+    else global_osc_profile.amplitude=STP_OSC_DEF_AMPL_MM;
+    global_osc_profile.frequency=STP_OSC_DEF_FREQ_HZ;
+
+    global_osc_profile.scheduled_update=false;
+    global_osc_profile.stop_cond=false;
+
+    global_osc_profile.step_time_us=2;
+    global_osc_profile.current_dir=DIR_BACKWARD;
+    global_osc_profile.mutex=xSemaphoreCreateMutex();
+
+    /*stepper_t class instace*/    
+    stepper=new stepper_t(&global_osc_profile, &enc_dev);
+    if(stepper==nullptr)
+    {
+        ESP_LOGE("STP", "stepper_t creation error");
+        exit(-1);
+    }
+}
+
+/*stepper class*/
+
+stepper_t::stepper_t(osc_profile_t *_osc_profile, i2c_dev_t* _enc)
+    :osc_profile(_osc_profile), enc(_enc)
+{
+    osc_start_pos_enc=0;
+    mutex=xSemaphoreCreateMutex();//fuck tests
+
+    set_enabled(false);
+}
+
+void stepper_t::start_oscillations()
+{
+    if(state!=STEP_STATE_IDLE) return;
+    state=STEP_STATE_OSCILATING;
+
+    as56_get_raw_angle(enc, &osc_start_pos_enc);
+    //ESP_LOGI("STP", "start %d", osc_start_pos_enc);
+
+    xSemaphoreTake(osc_profile->mutex, portMAX_DELAY);
+    osc_profile->current_dir=DIR_BACKWARD;//at start "the last" move was backward;
+    update_oscillations();
+    xSemaphoreGive(osc_profile->mutex);
+
+    continue_osc();
+}
+
+void stepper_t::stop_oscillations()
+{
+    if(state!=STEP_STATE_OSCILATING) return;
+
+    xSemaphoreTake(osc_profile->mutex, portMAX_DELAY);
+    osc_profile->stop_cond=true;
+    xSemaphoreGive(osc_profile->mutex);
+}
+
+void stepper_t::continue_osc()
+{
+    xSemaphoreTake(osc_profile->mutex, portMAX_DELAY);
+    if(osc_profile->current_dir==DIR_FORWARD)
+    {//midway point
+        set_direction(DIR_BACKWARD);
+        osc_profile->current_dir=DIR_BACKWARD;
+    }
+    else
+    {//beggining of the period
+        if(osc_profile->stop_cond==true)
+        {
+            state=STEP_STATE_IDLE;
+            osc_profile->stop_cond=false;
+            xSemaphoreGive(osc_profile->mutex);
+            return;
+        }
+        set_direction(DIR_FORWARD);
+        osc_profile->current_dir=DIR_FORWARD;
+
+        uint16_t cur_enc_pos;
+        as56_get_raw_angle(enc, &cur_enc_pos);
+        if(cur_enc_pos!=0xFFFF)//encoder ERROR value
+        {
+            int16_t raw_delta=(int16_t)(cur_enc_pos-osc_start_pos_enc);
+            if(raw_delta>2048)  raw_delta-=4096;
+            if(raw_delta<-2048) raw_delta+=4096;
+            osc_delta_start_pos_enc=raw_delta;
+        }
+
+        if(osc_profile->scheduled_update==true)
+        {
+            osc_profile->scheduled_update=false;
+            update_oscillations();
+        }
+    }
+    rmt_transmit_config_t rmt_tx_cfg={};
+    
+    if(abs(osc_delta_start_pos_enc)>STP_OSC_DELTA_START_ENC_THR && osc_profile->current_dir==DIR_FORWARD)
+    {//correction for outbound move
+        int32_t compensated_steps=(int32_t)osc_profile->total_steps - osc_delta_start_pos_enc/STP_ENC_PER_USTEP;
+        if(compensated_steps<1) compensated_steps=1;
+        rmt_tx_cfg.loop_count=(uint32_t)compensated_steps;
+    }
+    else rmt_tx_cfg.loop_count=osc_profile->total_steps;
+
+    single_step.duration0=osc_profile->step_time_us/2;
+    single_step.duration1=osc_profile->step_time_us-single_step.duration0;
+
+    xSemaphoreGive(osc_profile->mutex);
+    ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
+}
+
+void stepper_t::update_oscillations()
+{
+    osc_profile->total_steps=distance_to_uSteps(osc_profile->amplitude);
+    uint32_t steps_per_period=osc_profile->total_steps*2;
+    osc_profile->step_time_us=frequency_to_step_time_us(osc_profile->frequency, steps_per_period);
+}
+
+void stepper_t::schedule_update_osc()
+{
+    osc_profile->scheduled_update=true;
+}
+            
+
+void stepper_t::move(float distance, direction_t direction, uint16_t step_time_us)
+{
+    if(state!=STEP_STATE_DISABLED && state!=STEP_STATE_IDLE) return; //reject commands
+
+    uint32_t total_steps=distance_to_uSteps(distance);
+
+    if(step_time_us<2) step_time_us=2;//minimum possible step duration
+    single_step.duration0=step_time_us/2;
+    single_step.duration1=step_time_us-single_step.duration0;
+
+    rmt_transmit_config_t rmt_tx_cfg={};
+    rmt_tx_cfg.loop_count=total_steps;
+
+    set_direction(direction);
+
+    state=STEP_STATE_MOVE_TO_POINT;
+    ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
+}
+
+void stepper_t::move_to_center_from_start()
+{
+
+}
+
+void stepper_t::move_to_start_from_center()
+{
+
+}
+
+void stepper_t::set_enabled(bool _enabled)
+{
+    enabled=_enabled;
+    if(enabled) 
+    {
+        gpio_set_level(EN_GPIO, 0);
+        if(state==STEP_STATE_DISABLED) state=STEP_STATE_IDLE;
+    }
+    else 
+    {
+        gpio_set_level(EN_GPIO, 1);
+        state=STEP_STATE_DISABLED;
+    }
+}
+
+void stepper_t::set_direction(direction_t direction)
+{
+    if(direction==DIR_FORWARD) gpio_set_level(DIR_GPIO, 1);
+    else gpio_set_level(DIR_GPIO, 0);
+
+    esp_rom_delay_us(1);//safety
+}
+
+uint32_t stepper_t::distance_to_uSteps(float distance_mm)
+{
+    float steps=(distance_mm*FULLSTEPS_PER_ROT*USTEP_MULT)/PINION_CIRC;
+    return (uint32_t)(steps + 0.5f);
+}
+
+uint16_t stepper_t::frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period)
+{
+    uint16_t step_time_us=0;
+    if(frequency_hz>0.0f && steps_per_period>0)
+    {
+        float step_time_us_float=1000000.0f/(frequency_hz*(float)steps_per_period);
+        step_time_us=(uint16_t)(step_time_us_float+0.5f);
+        
+    }
+    if(step_time_us<2) step_time_us=2;
+    return step_time_us;
+}
+
+void set_uStep(uint8_t uStep)
+{
+    uint8_t mask;
+    switch(uStep)
+    {
+        /*0x-MS1-MS2-MS3*/
+        case 1: mask=0b000; break;
+        case 2: mask=0b100; break;
+        case 4: mask=0b010; break;
+        case 8: mask=0b110; break;
+        case 16: mask=0b111; break;
+        default: mask=0b000; break;
+    }
+    gpio_set_level(MS1_GPIO, (mask>>2)&0b1);
+    gpio_set_level(MS2_GPIO, (mask>>1)&0b1);
+    gpio_set_level(MS3_GPIO, (mask>>0)&0b1);
+}
+
+
+

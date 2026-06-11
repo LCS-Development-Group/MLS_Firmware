@@ -8,9 +8,10 @@ extern "C" void app_main(void)
     // setup();
     // ESP_ERROR_CHECK(rmt_enable(rmt_tx));
     ESP_ERROR_CHECK(i2cdev_init());
+    encoder_init();
     stepper_init();
     interface_init();
-    encoder_init();
+
     
     // //temp test
     // uint16_t angle;

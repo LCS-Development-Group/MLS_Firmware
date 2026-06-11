@@ -38,11 +38,11 @@ Set Vref = 0.523 V (Imax 0.961 A)
 #define STP_OSC_MIN_AMPL_MM     0.5f
 #define STP_OSC_MAX_AMPL_MM     (TABLE_FULL_LEN_MM-TABLE_SCREW_MM-TABLE_START_MARGIN_MM-TABLE_END_MARGIN_MM)
 
-#define STP_OSC_FREQ_CREMENT_HZ 0.5f
+#define STP_OSC_FREQ_CREMENT_HZ 0.25f
 #define STP_OSC_AMPL_CREMENT_MM 0.5f
 
-
-
+#define STP_PICKUP_STEP_TIME_US     2000 //slow
+#define STP_PUTBACK_STEP_TIME_US    2000 //slow
 
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
@@ -70,12 +70,12 @@ void stepper_init();
 #define STP_NTCODE_START_OSC        0
 #define STP_NTCODE_STOP_OSC         1
 #define STP_NTCODE_UPDATE_OSC       2
-#define STP_NTCODE_MOVE_TO_CENTER   3
+#define STP_NTCODE_MOVE_TO_OSC      3
 #define STP_NTCODE_MOVE_TO_START    4
 #define STP_NTCODE_ENABLE           5
 #define STP_NTCODE_DISABLE          6
 #define STP_NTCODE_DEBUG            7
-#define STP_NTCODE_SET_IDLE         8
+#define STP_NTCODE_MOVE_FINISHED    8
 
 extern rmt_channel_handle_t rmt_tx;
 extern rmt_tx_channel_config_t rmt_cfg;
@@ -83,7 +83,13 @@ extern rmt_encoder_handle_t copy_encoder;
 extern rmt_copy_encoder_config_t copy_encoder_config;
 
 extern rmt_symbol_word_t single_step;
-enum stepper_state_t {STEP_STATE_IDLE, STEP_STATE_DISABLED, STEP_STATE_MOVE_TO_POINT, STEP_STATE_OSCILATING};
+enum stepper_state_t {
+    IDLE,
+    MOVE_TO_POINT, 
+    OSCILATING, 
+    PUTTING_BACK,
+    PICKING_UP,
+    PARKED};
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
 typedef struct{
     float frequency;
@@ -106,9 +112,11 @@ class stepper_t
     SemaphoreHandle_t mutex;
     stepper_state_t state;
     bool enabled;
+    bool safe_to_osc;//with the use of more states - this might be redundant
     osc_profile_t *osc_profile;
     i2c_dev_t* enc;
     uint16_t osc_start_pos_enc;
+    uint16_t absolute_start_pos_enc;
     int16_t osc_delta_start_pos_enc;
 
 public:
@@ -119,14 +127,19 @@ public:
     void schedule_update_osc();
 
     //those two replaced later
-    void move_to_center_from_start();
-    void move_to_start_from_center();
+    void move_to_osc_from_start();
+    void move_to_start_from_osc();
 
     void move(float distance, direction_t direction, uint16_t step_time_us);
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
 
-    void set_idle_state() {state=STEP_STATE_IDLE;}
+    void set_safe_to_osc(bool safe){safe_to_osc=safe;}
+
+    void set_idle_state() {state=IDLE;}
+    void set_state(stepper_state_t _state) {state=_state;}
+    bool get_enabled() const {return enabled;}
+    bool get_safe_to_osc() const {return safe_to_osc;}
 
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}
@@ -136,6 +149,7 @@ public:
 private:
     uint32_t distance_to_uSteps(float distance_mm);
     uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
+    float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
     void update_oscillations();
 };
 extern stepper_t *stepper;
@@ -199,5 +213,5 @@ esp_err_t as56_get_raw_angle(i2c_dev_t *dev, uint16_t* raw_angle_ticks);
 #define AS5600_REG_RAW_ANGLE    0x0C//MSB, LSB is 0x0D
 
 esp_err_t encoder_init();
-extern i2c_dev_t enc_dev;
+extern i2c_dev_t *enc_dev;
 extern as56_SF_t enc_sf;

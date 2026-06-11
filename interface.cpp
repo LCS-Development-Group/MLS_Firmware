@@ -3,7 +3,7 @@ button_t sw_p={}, sw_o={}, sw_n={};
 void sw_cb(button_t *btn, button_state_t state);
 
 uint8_t option_id=0;
-bool debug_enabled=false, debug_osc_enabled=false;
+bool debug_osc_enabled=false;
 
 void task_interface(void *args)
 {
@@ -37,7 +37,6 @@ void task_interface(void *args)
         case INT_SW_O_NTCODE_PRESS:
             xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_DISABLE, eSetValueWithoutOverwrite);
             printf("\n<Emergency Driver Disable>\n");
-            debug_enabled=false;
             break;
             
         case INT_SW_N_NTCODE_CLICK:
@@ -139,25 +138,18 @@ void print_freq()
     xSemaphoreGive(global_osc_profile.mutex);
 }
 
-void disable_driver()
-{
-    printf("Stepper Disabled\n");
-    debug_enabled=false;
-    xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_DISABLE, eSetValueWithoutOverwrite);
-}
+
 void toggle_driver()
 {
-    if(debug_enabled)
+    if(stepper->get_enabled())
     {
-        printf("Stepper Disabled\n");
-        debug_enabled=false;
         xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_DISABLE, eSetValueWithoutOverwrite);
+        printf("Stepper Disabled\n");
     }
     else
     {
-        printf("Stepper Enabled\n");
-        debug_enabled=true;
         xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_ENABLE, eSetValueWithoutOverwrite);
+        printf("Stepper Enabled\n");
     }
 }
 
@@ -170,16 +162,39 @@ void toggle_osc()
         xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_STOP_OSC, eSetValueWithoutOverwrite);
     }
     else
-    {
-        printf("Oscilations Started with (f=%0.2f Hz, A=%0.2f mm)ln", global_osc_profile.frequency, global_osc_profile.amplitude);
-        debug_osc_enabled=true;
-        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
+    {//enable
+        if(stepper->get_safe_to_osc())
+        {
+            debug_osc_enabled=true;
+            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
+            printf("Oscilations Started with (f=%0.2f Hz, A=%0.2f mm)\n", global_osc_profile.frequency, global_osc_profile.amplitude);
+        }
+        else
+        {
+            printf("Unsafe status - move from start\n");
+        }
     }
+}
+void toggle_pickup()
+{
+    xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+    if(stepper->get_safe_to_osc())
+    {
+        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_MOVE_TO_START, eSetValueWithoutOverwrite);
+        printf("Putting back the table\n");
+    }
+    else
+    {
+        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_MOVE_TO_OSC, eSetValueWithoutOverwrite);
+        printf("Picking up the table\n");
+    }
+    xSemaphoreGive(stepper->get_mutex());
 }
 
 const menu_entry_t menu[]=
 {
     {"Toggle driver",       NULL,       toggle_driver,  NULL,       NULL},
+    {"Pick up/put back",   NULL,       toggle_pickup,  NULL,       NULL},
     {"Toggle oscilations",  NULL,       toggle_osc,     NULL,       NULL},
     {"Change frequency",    incr_freq,  print_freq,     decr_freq,  print_freq},
     {"Change amplitude",    incr_ampl,  print_ampl,     decr_ampl,  print_ampl},

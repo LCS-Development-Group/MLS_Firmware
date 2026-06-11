@@ -1,20 +1,22 @@
 #include "header.h"
 
-i2c_dev_t enc_dev={};
+i2c_dev_t *enc_dev;
 
 esp_err_t encoder_init()
 {
+    enc_dev=new i2c_dev_t;
+    
     ESP_ERROR_CHECK(as56_init_dev(
-        &enc_dev,
+        enc_dev,
         ENC_ADDR,
         ENC_I2C_PORT,
         I2C0_SDA,
         I2C0_SCL
     ));
-    ESP_ERROR_CHECK(as56_set_SF(&enc_dev, as56_SF_t::SF4));
+    ESP_ERROR_CHECK(as56_set_SF(enc_dev, as56_SF_t::SF4));
 
     uint8_t status;
-    ESP_ERROR_CHECK(as56_get_status(&enc_dev, &status));
+    ESP_ERROR_CHECK(as56_get_status(enc_dev, &status));
     if(((status>>5)&0x01)==0) 
     {
         ESP_LOGW("ENC", "magnet not detected: %x", status);
@@ -46,14 +48,14 @@ esp_err_t as56_init_dev(i2c_dev_t *dev, uint8_t addr, i2c_port_t port, gpio_num_
     dev->port=port;
     dev->cfg.scl_io_num=SCL_pin;
     dev->cfg.sda_io_num=SDA_pin;
+    dev->cfg.master.clk_speed=100000;//100kHz
 
-    dev->cfg.master.clk_speed=100000;//400kHz
+    err=i2c_dev_create_mutex(dev);
+    if(err!=ESP_OK) return err;
 
     //check presence
     err=i2c_dev_check_present(dev);
     if(err!=ESP_OK) return err;
-
-    err=i2c_dev_create_mutex(dev);
     return err;
 }
 

@@ -7,13 +7,20 @@
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
 #include "driver/rmt_encoder.h"
+#include "driver/uart.h"
 #include "button.h"
 #include "i2cdev.h"
 
+#include <cstdlib>
+#define CRIT_ERROR(...)           \
+    do                                          \
+    {                                           \
+        ESP_LOGE(__VA_ARGS__);      \
+        exit(EXIT_FAILURE);                               \
+    }while(0)                                   
 
 /*stepper*/
-
-/*a4988 current limit calculation
+/*current limit calculation
 Rsense = 68 mOhm
 Stepper Imax = 1.7 A
 Driver Imax = 2 A
@@ -25,8 +32,8 @@ Set Vref = 0.523 V (Imax 0.961 A)
 */
 
 /*settings*/
-#define TABLE_SCREW_MM          10.0f
-#define TABLE_START_MARGIN_MM   2.5f
+#define TABLE_SCREW_MM          6.77f
+#define TABLE_START_MARGIN_MM   4.0f
 #define TABLE_END_MARGIN_MM     2.5f
 #define TABLE_FULL_LEN_MM       25.0f
 
@@ -47,8 +54,13 @@ Set Vref = 0.523 V (Imax 0.961 A)
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
 #define MS1_GPIO    GPIO_NUM_15
-#define MS2_GPIO    GPIO_NUM_7
-#define MS3_GPIO    GPIO_NUM_6
+
+/*those are channels on ESP. The connection should be ESP_TX->TMC_RX and vice versa*/
+#define TMC_RX_GPIO GPIO_NUM_6
+#define TMC_TX_GPIO GPIO_NUM_7
+
+// #define MS2_GPIO    GPIO_NUM_7
+// #define MS3_GPIO    GPIO_NUM_6
 #define EN_GPIO     GPIO_NUM_16
 
 #define USTEP_MULT          16
@@ -215,3 +227,38 @@ esp_err_t as56_get_raw_angle(i2c_dev_t *dev, uint16_t* raw_angle_ticks);
 esp_err_t encoder_init();
 extern i2c_dev_t *enc_dev;
 extern as56_SF_t enc_sf;
+
+
+/*TMC2209 driver*/
+//https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
+#define TMC_ADDR    0               //defined by MS1/MS2
+#define TMC_PORT    UART_NUM_2
+#define TMC_BAUD    115200
+#define TMC_UART_RX_BUFSIZ  256
+#define TMC_UART_TX_BUFSIZ  0
+
+#define TMC_UART_WRITE_FRAME_SIZ    8
+#define TMC_UART_READ_FRAME_SIZ     4
+#define TMC_UART_REPLY_FRAME_SIZ    8 //reply+ potential echo
+class tmc22_t
+{
+    uint8_t addr;
+    uart_port_t port;
+    SemaphoreHandle_t mutex;
+
+public:
+    tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_t _tx_pin);
+    
+    /*Low-level functions. Use high-level unless necessary*/
+    esp_err_t write_register(uint8_t reg, uint32_t data);
+    esp_err_t read_register(uint8_t reg, uint32_t *data);
+
+    uint8_t get_addr() const {return addr;}
+    SemaphoreHandle_t get_mutex() const {return mutex;}
+
+    private:
+    uint8_t calculate_CRC(const uint8_t *frame, uint8_t len);
+    esp_err_t send_traffic(const uint8_t *frame, uint8_t len);
+};
+extern tmc22_t *tmc_stepper;
+void tmc_init();

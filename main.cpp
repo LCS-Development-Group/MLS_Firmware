@@ -8,10 +8,17 @@ extern "C" void app_main(void)
     // setup();
     // ESP_ERROR_CHECK(rmt_enable(rmt_tx));
     ESP_ERROR_CHECK(i2cdev_init());
-    encoder_init();
-    stepper_init();
-    interface_init();
 
+    //encoder_init();
+    //stepper_init();
+    //interface_init();
+
+    tmc_init();
+    uint32_t data=0x01;
+    ESP_LOGW("Main","%s", esp_err_to_name(tmc_stepper->read_register(0x06, &data)));
+    ESP_LOGW("Main", "data: %x", data);
+
+    vTaskDelay(portMAX_DELAY);
     
     // //temp test
     // uint16_t angle;

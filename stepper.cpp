@@ -111,8 +111,8 @@ void stepper_init()
         .pin_bit_mask=
         (1ULL<<DIR_GPIO)    |
         (1ULL<<MS1_GPIO)    |
-        (1ULL<<MS2_GPIO)    |
-        (1ULL<<MS3_GPIO)    |
+        // (1ULL<<MS2_GPIO)    |
+        // (1ULL<<MS3_GPIO)    |
         (1ULL<<EN_GPIO),
         .mode=GPIO_MODE_OUTPUT,             
         .pull_up_en=GPIO_PULLUP_DISABLE,    
@@ -369,8 +369,8 @@ void set_uStep(uint8_t uStep)
         default: mask=0b000; break;
     }
     gpio_set_level(MS1_GPIO, (mask>>2)&0b1);
-    gpio_set_level(MS2_GPIO, (mask>>1)&0b1);
-    gpio_set_level(MS3_GPIO, (mask>>0)&0b1);
+    // gpio_set_level(MS2_GPIO, (mask>>1)&0b1);
+    // gpio_set_level(MS3_GPIO, (mask>>0)&0b1);
 }
 
 

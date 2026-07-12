@@ -1,6 +1,5 @@
 #include "header.h"
 
-void set_uStep(uint8_t uStep);
 //RMT finish cb
 extern "C" bool IRAM_ATTR rmt_tx_done_cb(rmt_channel_handle_t tx_chan, const rmt_tx_done_event_data_t *edata, void *user_ctx)
 {
@@ -110,16 +109,16 @@ void stepper_init()
     gpio_config_t out_gpio_conf={
         .pin_bit_mask=
         (1ULL<<DIR_GPIO)    |
-        (1ULL<<MS1_GPIO)    |
-        // (1ULL<<MS2_GPIO)    |
-        // (1ULL<<MS3_GPIO)    |
-        (1ULL<<EN_GPIO),
+        (1ULL<<TMC_EN_GPIO),
         .mode=GPIO_MODE_OUTPUT,             
         .pull_up_en=GPIO_PULLUP_DISABLE,    
         .pull_down_en=GPIO_PULLDOWN_DISABLE,
         .intr_type=GPIO_INTR_DISABLE        
     };
     ESP_ERROR_CHECK(gpio_config(&out_gpio_conf));
+    ESP_ERROR_CHECK(gpio_set_level(TMC_EN_GPIO, !TMC_ENABLED_LVL));
+    ESP_ERROR_CHECK(gpio_set_level(DIR_GPIO, 0));
+
 
     //rmt channel config
     rmt_cfg.gpio_num=STEP_GPIO;
@@ -137,8 +136,6 @@ void stepper_init()
     };
     ESP_ERROR_CHECK(rmt_tx_register_event_callbacks(rmt_tx, &cbs, NULL));
     ESP_ERROR_CHECK(rmt_enable(rmt_tx));
-
-    set_uStep(USTEP_MULT);
 
     if(STP_OSC_MAX_AMPL_MM<STP_OSC_DEF_AMPL_MM) global_osc_profile.amplitude=STP_OSC_MAX_AMPL_MM;
     else global_osc_profile.amplitude=STP_OSC_DEF_AMPL_MM;
@@ -171,6 +168,11 @@ stepper_t::stepper_t(osc_profile_t *_osc_profile, i2c_dev_t* _enc)
     mutex=xSemaphoreCreateMutex();//fuck tests
 
     set_enabled(false);
+
+    tmc_driver=new tmc22_t(TMC_ADDR, TMC_PORT, TMC_RX_GPIO, TMC_TX_GPIO);
+    if(tmc_driver==nullptr) CRIT_ERROR("TMC", "instance creation error");
+    
+    ESP_ERROR_CHECK(tmc_driver->configure());
 }
 
 void stepper_t::start_oscillations()
@@ -318,14 +320,8 @@ float stepper_t::enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc)
 void stepper_t::set_enabled(bool _enabled)
 {
     enabled=_enabled;
-    if(enabled) 
-    {
-        gpio_set_level(EN_GPIO, 0);
-    }
-    else 
-    {
-        gpio_set_level(EN_GPIO, 1);
-    }
+    if(enabled) gpio_set_level(TMC_EN_GPIO, TMC_ENABLED_LVL);
+    else        gpio_set_level(TMC_EN_GPIO, !TMC_ENABLED_LVL);
 }
 
 void stepper_t::set_direction(direction_t direction)
@@ -353,24 +349,6 @@ uint16_t stepper_t::frequency_to_step_time_us(float frequency_hz, uint32_t steps
     }
     if(step_time_us<2) step_time_us=2;
     return step_time_us;
-}
-
-void set_uStep(uint8_t uStep)
-{
-    uint8_t mask;
-    switch(uStep)
-    {
-        /*0x-MS1-MS2-MS3*/
-        case 1: mask=0b000; break;
-        case 2: mask=0b100; break;
-        case 4: mask=0b010; break;
-        case 8: mask=0b110; break;
-        case 16: mask=0b111; break;
-        default: mask=0b000; break;
-    }
-    gpio_set_level(MS1_GPIO, (mask>>2)&0b1);
-    // gpio_set_level(MS2_GPIO, (mask>>1)&0b1);
-    // gpio_set_level(MS3_GPIO, (mask>>0)&0b1);
 }
 
 

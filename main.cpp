@@ -10,26 +10,10 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(i2cdev_init());
 
     //encoder_init();
-    //stepper_init();
-    //interface_init();
-
-    tmc_init();
-    uint32_t data=0x01;
-    ESP_LOGW("Main","%s", esp_err_to_name(tmc_stepper->read_register(0x06, &data)));
-    ESP_LOGW("Main", "data: %x", data);
-
-    vTaskDelay(portMAX_DELAY);
+    stepper_init();
+    interface_init();
     
-    // //temp test
-    // uint16_t angle;
-    // esp_err_t err;
-    // while(true)
-    // {
-    //     angle=as56_get_raw_angle(&enc_dev);
-    //     ESP_LOGI("ENC", "%d", angle);
-
-    //     vTaskDelay(pdMS_TO_TICKS(250));
-    // }
+    vTaskDelay(portMAX_DELAY);
 
     if(xTaskCreate(task_stepper, "step", 8192, NULL, 1, &task_STEP_handle)!=pdPASS)
     {

@@ -32,6 +32,8 @@ Set Vref = 0.523 V (Imax 0.961 A)
 */
 
 /*settings*/
+#define TMC_CONFIRM_WRITE       true
+
 #define TABLE_SCREW_MM          6.77f
 #define TABLE_START_MARGIN_MM   4.0f
 #define TABLE_END_MARGIN_MM     2.5f
@@ -55,25 +57,70 @@ Set Vref = 0.523 V (Imax 0.961 A)
 #define DIR_GPIO    GPIO_NUM_4
 #define MS1_GPIO    GPIO_NUM_15
 
-/*those are channels on ESP. The connection should be ESP_TX->TMC_RX and vice versa*/
-#define TMC_RX_GPIO GPIO_NUM_6
-#define TMC_TX_GPIO GPIO_NUM_7
+#define TMC_RX_GPIO     GPIO_NUM_6
+#define TMC_TX_GPIO     GPIO_NUM_7
+#define TMC_EN_GPIO     GPIO_NUM_15
+#define TMC_DIAG_GPIO   GPIO_NUM_16
 
-// #define MS2_GPIO    GPIO_NUM_7
-// #define MS3_GPIO    GPIO_NUM_6
-#define EN_GPIO     GPIO_NUM_16
+#define TMC_ENABLED_LVL 0
 
 #define USTEP_MULT          16
 #define PINION_CIRC         47.123f
 #define FULLSTEPS_PER_ROT   200
 
 
-// void set_uStep(uint8_t uStep);
 
-// uint32_t distance_to_uSteps(float distance_mm);
-// void move_blocking(bool direction, uint32_t total_uSteps, uint16_t step_time_us);
-// void oscilate(float frequency, float amplitude);
-// void simple_move(bool direction, float distance_mm, uint16_t step_time_us);
+/*TMC2209 driver*/
+//https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
+#define TMC_ADDR    0               //defined by MS1/MS2
+#define TMC_PORT    UART_NUM_2
+#define TMC_BAUD    115200
+#define TMC_UART_RX_BUFSIZ  256
+#define TMC_UART_TX_BUFSIZ  0
+
+#define TMC_UART_WRITE_FRAME_SIZ    8
+#define TMC_UART_READ_FRAME_SIZ     4
+#define TMC_UART_REPLY_FRAME_SIZ    8 //reply+ potential echo
+
+
+//(CS+1)/32*2.8A
+//motor max is 1.7A
+#define TMC_CURRENT_HOLD        8U //0.788A
+#define TMC_CURRENT_RUN         12U //1.138A
+#define TMC_HOLDDELAY           15U //0-15
+#define TMC_REG_CHOPCONF_DEF    0x10000053            
+#define TMC_MRES_INTERP256      1U //interpolate to 256 usteps on top of MRES
+
+#define TMC_REG_GCONF       0x00
+#define TMC_REG_IFCNT       0x02 //write counter
+#define TMC_REG_DEBUG       0x06
+#define TMC_REG_CURRENT     0x10
+#define TMC_REG_CHOPCONF    0x6C
+
+class tmc22_t
+{
+    uint8_t addr;
+    uart_port_t port;
+
+public:
+    tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_t _tx_pin);
+    
+    /*Low-level functions. Use high-level unless necessary*/
+    esp_err_t write_register(uint8_t reg, uint32_t data);
+    esp_err_t read_register(uint8_t reg, uint32_t *data);
+
+    esp_err_t configure();
+    uint8_t get_addr() const {return addr;}
+    esp_err_t set_enabled(bool enabled);
+
+    private:
+    uint32_t calc_ustep_config(uint16_t ustep);
+
+
+    uint8_t calculate_CRC(const uint8_t *frame, uint8_t len);
+    esp_err_t send_traffic(const uint8_t *frame, uint8_t len);
+};
+
 
 extern TaskHandle_t task_STEP_handle;
 void task_stepper(void *args);
@@ -123,6 +170,9 @@ class stepper_t
 {
     SemaphoreHandle_t mutex;
     stepper_state_t state;
+
+    tmc22_t *tmc_driver;
+
     bool enabled;
     bool safe_to_osc;//with the use of more states - this might be redundant
     osc_profile_t *osc_profile;
@@ -228,37 +278,3 @@ esp_err_t encoder_init();
 extern i2c_dev_t *enc_dev;
 extern as56_SF_t enc_sf;
 
-
-/*TMC2209 driver*/
-//https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
-#define TMC_ADDR    0               //defined by MS1/MS2
-#define TMC_PORT    UART_NUM_2
-#define TMC_BAUD    115200
-#define TMC_UART_RX_BUFSIZ  256
-#define TMC_UART_TX_BUFSIZ  0
-
-#define TMC_UART_WRITE_FRAME_SIZ    8
-#define TMC_UART_READ_FRAME_SIZ     4
-#define TMC_UART_REPLY_FRAME_SIZ    8 //reply+ potential echo
-class tmc22_t
-{
-    uint8_t addr;
-    uart_port_t port;
-    SemaphoreHandle_t mutex;
-
-public:
-    tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_t _tx_pin);
-    
-    /*Low-level functions. Use high-level unless necessary*/
-    esp_err_t write_register(uint8_t reg, uint32_t data);
-    esp_err_t read_register(uint8_t reg, uint32_t *data);
-
-    uint8_t get_addr() const {return addr;}
-    SemaphoreHandle_t get_mutex() const {return mutex;}
-
-    private:
-    uint8_t calculate_CRC(const uint8_t *frame, uint8_t len);
-    esp_err_t send_traffic(const uint8_t *frame, uint8_t len);
-};
-extern tmc22_t *tmc_stepper;
-void tmc_init();

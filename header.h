@@ -192,6 +192,8 @@ public:
     void move_to_osc_from_start();
     void move_to_start_from_osc();
 
+    void debug();
+
     void move(float distance, direction_t direction, uint16_t step_time_us);
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);

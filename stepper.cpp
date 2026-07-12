@@ -4,7 +4,7 @@
 extern "C" bool IRAM_ATTR rmt_tx_done_cb(rmt_channel_handle_t tx_chan, const rmt_tx_done_event_data_t *edata, void *user_ctx)
 {
     BaseType_t high_task_wakeup=pdFALSE;
-    xTaskNotifyIndexedFromISR(task_STEP_handle, 0, STP_NTCODE_MOVE_FINISHED, eSetValueWithOverwrite, &high_task_wakeup);
+    xTaskNotifyIndexedFromISR(task_STEP_handle, 0, STP_NTCODE_MOVE_FINISHED, eSetValueWithoutOverwrite, &high_task_wakeup);
     return high_task_wakeup==pdTRUE;
 }
 
@@ -100,6 +100,19 @@ void task_stepper(void *args)
             break;
         }
         xSemaphoreGive(stepper->get_mutex());
+    }
+}
+void stepper_t::debug()
+{
+    state=stepper_state_t::MOVE_TO_POINT;
+    set_enabled(true);
+    direction_t dir=DIR_FORWARD;
+    while(true)
+    {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        move(10.0f, dir, 1000);
+        if(dir==DIR_FORWARD) dir=DIR_BACKWARD;
+        else dir=DIR_FORWARD;
     }
 }
 
@@ -326,8 +339,8 @@ void stepper_t::set_enabled(bool _enabled)
 
 void stepper_t::set_direction(direction_t direction)
 {
-    if(direction==DIR_FORWARD) gpio_set_level(DIR_GPIO, 1);
-    else gpio_set_level(DIR_GPIO, 0);
+    if(direction==DIR_FORWARD) gpio_set_level(DIR_GPIO, 0);
+    else gpio_set_level(DIR_GPIO, 1);
 
     esp_rom_delay_us(1);//safety
 }

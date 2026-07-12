@@ -9,11 +9,10 @@ extern "C" void app_main(void)
     // ESP_ERROR_CHECK(rmt_enable(rmt_tx));
     ESP_ERROR_CHECK(i2cdev_init());
 
-    //encoder_init();
+    encoder_init();
     stepper_init();
     interface_init();
-    
-    vTaskDelay(portMAX_DELAY);
+
 
     if(xTaskCreate(task_stepper, "step", 8192, NULL, 1, &task_STEP_handle)!=pdPASS)
     {

@@ -19,40 +19,8 @@
         exit(EXIT_FAILURE);                               \
     }while(0)                                   
 
-/*stepper*/
-/*current limit calculation
-Rsense = 68 mOhm
-Stepper Imax = 1.7 A
-Driver Imax = 2 A
-set Imax = 1 A
 
-Vref = 8*Rsense*Imaxs
-Vref = 0.544 V
-Set Vref = 0.523 V (Imax 0.961 A)
-*/
-
-/*settings*/
-#define TMC_CONFIRM_WRITE       true
-
-#define TABLE_SCREW_MM          6.77f
-#define TABLE_START_MARGIN_MM   4.0f
-#define TABLE_END_MARGIN_MM     2.5f
-#define TABLE_FULL_LEN_MM       25.0f
-
-#define STP_OSC_DEF_FREQ_HZ     2.5f
-#define STP_OSC_MIN_FREQ_HZ     0.25f
-#define STP_OSC_MAX_FREQ_HZ     10.0f
-
-#define STP_OSC_DEF_AMPL_MM     5.0f
-#define STP_OSC_MIN_AMPL_MM     0.5f
-#define STP_OSC_MAX_AMPL_MM     (TABLE_FULL_LEN_MM-TABLE_SCREW_MM-TABLE_START_MARGIN_MM-TABLE_END_MARGIN_MM)
-
-#define STP_OSC_FREQ_CREMENT_HZ 0.25f
-#define STP_OSC_AMPL_CREMENT_MM 0.5f
-
-#define STP_PICKUP_STEP_TIME_US     2000 //slow
-#define STP_PUTBACK_STEP_TIME_US    2000 //slow
-
+/*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
 #define MS1_GPIO    GPIO_NUM_15
@@ -63,12 +31,6 @@ Set Vref = 0.523 V (Imax 0.961 A)
 #define TMC_DIAG_GPIO   GPIO_NUM_16
 
 #define TMC_ENABLED_LVL 0
-
-#define USTEP_MULT          16
-#define PINION_CIRC         47.123f
-#define FULLSTEPS_PER_ROT   200
-
-
 
 /*TMC2209 driver*/
 //https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
@@ -111,7 +73,6 @@ public:
 
     esp_err_t configure();
     uint8_t get_addr() const {return addr;}
-    esp_err_t set_enabled(bool enabled);
 
     private:
     uint32_t calc_ustep_config(uint16_t ustep);
@@ -121,6 +82,101 @@ public:
     esp_err_t send_traffic(const uint8_t *frame, uint8_t len);
 };
 
+/*settings*/
+#define TMC_CONFIRM_WRITE       true
+#define TABLE_SCREW_MM          10.0f
+#define USTEP_MULT          16
+
+//frequency
+#define STP_OSC_DEF_FREQ_HZ     2.5f
+#define STP_OSC_MIN_FREQ_HZ     0.25f
+#define STP_OSC_MAX_FREQ_HZ     10.0f
+#define STP_OSC_FREQ_CREMENT_HZ 0.25f
+//amplitude
+#define STP_OSC_DEF_AMPL_MM     5.0f
+#define STP_OSC_MIN_AMPL_MM     0.5f
+#define STP_OSC_MAX_AMPL_MM     15.f
+#define STP_OSC_AMPL_CREMENT_MM 0.5f
+
+//center
+#define STP_OSC_DEF_CNTR_MM 7.5f
+#define STP_OSC_CNTR_CREMENT_MM 0.5f
+
+//lower limit
+#define STP_OSC_DEF_LLIM_MM 2.0f
+#define STP_OSC_LLIM_CREMENT_MM 0.5f
+
+//upper limit (moves with the screw)
+#define STP_OSC_DEF_ULIM_MM 2.0f
+#define STP_OSC_ULIM_CREMENT_MM 0.5f
+
+/*static values*/
+#define TABLE_FULL_LEN_MM   25.0f
+#define PINION_CIRC         47.123f
+#define FULLSTEPS_PER_ROT   200
+
+#define STP_PICKUP_STEP_TIME_US     2000 //slow
+#define STP_PUTBACK_STEP_TIME_US    2000 //slow
+
+
+enum direction_t{DIR_FORWARD, DIR_BACKWARD};
+struct stroke_t
+{
+    direction_t direction;
+    uint16_t step_time_us;
+    uint32_t steps_num;
+};
+
+class movement_profile_t
+{
+    float frequency_hz;
+    float amplitude_mm;//movent is between center +/- amp/2
+    float center_mm;
+
+    float lower_limit_mm;
+    float upper_limit_mm;
+
+    SemaphoreHandle_t mutex;
+    stroke_t cycle[2][3];
+    uint8_t cycle_idx;
+    uint8_t active_cycle;
+    bool stop_cond;
+    bool scheduled_switch;
+
+    public:
+    movement_profile_t(float _frequency, float _amplitude,
+        float _center, float _lower_limit, float _upper_limit);
+
+    /*gettery*/  
+    SemaphoreHandle_t get_mutex() const {return mutex;}
+    float get_frequency_hz() const {return frequency_hz;}
+    float get_amplitude_mm() const {return amplitude_mm;}
+    float get_center_mm() const {return center_mm;}
+    float get_lower_limit_mm() const {return lower_limit_mm;}
+    float get_upper_limit_mm() const {return upper_limit_mm;}
+    stroke_t get_next_active_stroke() const {return cycle[active_cycle][cycle_idx];}
+    void incr_cycle_idx();
+    uint8_t get_cycle_idx() const {return cycle_idx;}
+    bool get_stop_cond() const {return stop_cond;}
+    bool get_scheduled_switch() const {return scheduled_switch;}
+
+    /*settery*/
+    bool crement_frequency_hz(bool incr);
+    bool crement_amplitude_mm(bool incr);
+    bool crement_center_mm(bool incr);
+    bool crement_lower_limit_mm(bool incr);
+    bool crement_upper_limit_mm(bool incr);
+    void set_stop_cond(bool _cond){stop_cond=_cond;}
+
+    void recalculate_inactive_cycle();
+    void switch_cycles();
+
+    private:
+};
+extern movement_profile_t *global_move_profile;
+
+uint32_t distance_to_uSteps(float distance_mm);
+uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
 
 extern TaskHandle_t task_STEP_handle;
 void task_stepper(void *args);
@@ -149,20 +205,6 @@ enum stepper_state_t {
     PUTTING_BACK,
     PICKING_UP,
     PARKED};
-enum direction_t{DIR_FORWARD, DIR_BACKWARD};
-typedef struct{
-    float frequency;
-    float amplitude;
-    bool scheduled_update;
-    uint16_t step_time_us;
-    direction_t current_dir;
-    uint32_t total_steps;
-    SemaphoreHandle_t mutex;
-    bool stop_cond;
-
-}osc_profile_t;
-extern osc_profile_t global_osc_profile;
-
 
 #define STP_OSC_DELTA_START_ENC_THR     4
 #define STP_ENC_PER_USTEP               ((float)4096/(FULLSTEPS_PER_ROT*USTEP_MULT)) //for 16usteppin this is 1.28f
@@ -175,20 +217,19 @@ class stepper_t
 
     bool enabled;
     bool safe_to_osc;//with the use of more states - this might be redundant
-    osc_profile_t *osc_profile;
+    movement_profile_t *move_profile;
     i2c_dev_t* enc;
     uint16_t osc_start_pos_enc;
     uint16_t absolute_start_pos_enc;
     int16_t osc_delta_start_pos_enc;
 
 public:
-    stepper_t(osc_profile_t *_osc_profile, i2c_dev_t* _enc);
+    stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
     void start_oscillations();
     void stop_oscillations();
     void continue_osc();
-    void schedule_update_osc();
 
-    //those two replaced later
+    //those two to be replaced later
     void move_to_osc_from_start();
     void move_to_start_from_osc();
 
@@ -211,10 +252,8 @@ public:
 
 
 private:
-    uint32_t distance_to_uSteps(float distance_mm);
-    uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
+    
     float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
-    void update_oscillations();
 };
 extern stepper_t *stepper;
 

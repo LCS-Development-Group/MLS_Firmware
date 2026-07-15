@@ -20,7 +20,7 @@ extern "C" void app_main(void)
         return;
     }
 
-    if(xTaskCreate(task_interface, "IC", 2048, NULL, 1, &task_INT_handle)!=pdPASS)
+    if(xTaskCreate(task_interface, "IC", 4096, NULL, 1, &task_INT_handle)!=pdPASS)
     {
         ESP_LOGE("MAIN", "task_interface creation error");
         return;

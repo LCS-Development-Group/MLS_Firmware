@@ -3,14 +3,13 @@ button_t sw_p={}, sw_o={}, sw_n={};
 void sw_cb(button_t *btn, button_state_t state);
 
 uint8_t option_id=0;
-bool debug_osc_enabled=false;
 
 void task_interface(void *args)
 {
     uint32_t ntcode=0xffff;
 
     printf("\n[Option: %s]\n", menu[option_id].title);
-    if(menu[option_id].on_select!=NULL) menu[option_id].on_select();
+    if(menu[option_id].on_select!=nullptr) menu[option_id].on_select();
 
     while(true)
     {
@@ -18,7 +17,7 @@ void task_interface(void *args)
         switch(ntcode)
         {
         case INT_SW_P_NTCODE_CLICK:
-            if(menu[option_id].p_click_handler!=NULL) menu[option_id].p_click_handler();
+            if(menu[option_id].p_click_handler!=nullptr) menu[option_id].p_click_handler();
             break;
 
         case INT_SW_P_NTCODE_PRESS:
@@ -26,21 +25,21 @@ void task_interface(void *args)
             {
                 option_id++;
                 printf("\n\n\n[Option: %s]\n", menu[option_id].title);
-                if(menu[option_id].on_select!=NULL) menu[option_id].on_select();
+                if(menu[option_id].on_select!=nullptr) menu[option_id].on_select();
             }
             break;
             
         case INT_SW_O_NTCODE_CLICK:
-            if(menu[option_id].o_click_handler!=NULL) menu[option_id].o_click_handler();
+            if(menu[option_id].o_click_handler!=nullptr) menu[option_id].o_click_handler();
             break;
             
         case INT_SW_O_NTCODE_PRESS:
             xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_DISABLE, eSetValueWithoutOverwrite);
-            printf("\n<Emergency Driver Disable>\n");
+            printf("\n<ESTOP>\n");
             break;
             
         case INT_SW_N_NTCODE_CLICK:
-            if(menu[option_id].n_click_handler!=NULL) menu[option_id].n_click_handler();
+            if(menu[option_id].n_click_handler!=nullptr) menu[option_id].n_click_handler();
             break;
             
         case INT_SW_N_NTCODE_PRESS:
@@ -48,7 +47,7 @@ void task_interface(void *args)
             {
                 option_id--;
                 printf("\n\n\n[Option: %s]\n", menu[option_id].title);
-                if(menu[option_id].on_select!=NULL) menu[option_id].on_select();
+                if(menu[option_id].on_select!=nullptr) menu[option_id].on_select();
             }
             break;
             
@@ -57,87 +56,6 @@ void task_interface(void *args)
         }
     }
 }
-
-void crement_ampl(bool inc)
-{
-    if(inc)
-    {
-        if(global_osc_profile.amplitude<(STP_OSC_MAX_AMPL_MM-0.01f))
-        {
-            xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-            global_osc_profile.amplitude+=STP_OSC_AMPL_CREMENT_MM;
-            global_osc_profile.scheduled_update=true;
-            xSemaphoreGive(global_osc_profile.mutex);
-
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_UPDATE_OSC, eSetValueWithoutOverwrite);
-            printf("A=%0.2f mm\n", global_osc_profile.amplitude);
-        }
-        else printf("Upper limit reached (%0.2f mm)\n", STP_OSC_MAX_AMPL_MM);
-    }
-    else
-    {
-        if(global_osc_profile.amplitude>(STP_OSC_MIN_AMPL_MM+0.01f))
-        {
-            xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-            global_osc_profile.amplitude-=STP_OSC_AMPL_CREMENT_MM;
-            global_osc_profile.scheduled_update=true;
-            xSemaphoreGive(global_osc_profile.mutex);
-
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_UPDATE_OSC, eSetValueWithoutOverwrite);
-            printf("A=%0.2f mm\n", global_osc_profile.amplitude);
-        }
-        else printf("Lower limit reached (%0.2f mm)\n", STP_OSC_MIN_AMPL_MM);
-    }
-}
-void incr_ampl(){crement_ampl(true);}
-void decr_ampl(){crement_ampl(false);}
-void print_ampl()
-{
-    xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-    printf("A=%0.2f mm\n", global_osc_profile.amplitude);
-    xSemaphoreGive(global_osc_profile.mutex);
-}
-
-void crement_freq(bool inc)
-{
-    if(inc)
-    {
-        if(global_osc_profile.frequency<(STP_OSC_MAX_FREQ_HZ-0.01f))
-        {
-            xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-            global_osc_profile.frequency+=STP_OSC_FREQ_CREMENT_HZ;
-            global_osc_profile.scheduled_update=true;
-            xSemaphoreGive(global_osc_profile.mutex);
-
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_UPDATE_OSC, eSetValueWithoutOverwrite);
-            printf("f=%0.2f Hz\n", global_osc_profile.frequency);
-        }
-        else printf("Upper limit reached (%0.2f Hz)\n", STP_OSC_MAX_FREQ_HZ);
-    }
-    else
-    {
-        if(global_osc_profile.frequency>(STP_OSC_MIN_FREQ_HZ+0.01f))
-        {
-            xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-            global_osc_profile.frequency-=STP_OSC_FREQ_CREMENT_HZ;
-            global_osc_profile.scheduled_update=true;
-            xSemaphoreGive(global_osc_profile.mutex);
-
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_UPDATE_OSC, eSetValueWithoutOverwrite);
-            printf("f=%0.2f Hz\n", global_osc_profile.frequency);
-        }
-        else printf("Lower limit reached (%0.2f Hz)\n", STP_OSC_MIN_FREQ_HZ);
-    }
-}
-void incr_freq(){crement_freq(true);}
-void decr_freq(){crement_freq(false);}
-void print_freq()
-{
-    xSemaphoreTake(global_osc_profile.mutex, portMAX_DELAY);
-    printf("f=%0.2f Hz\n", global_osc_profile.frequency);
-    xSemaphoreGive(global_osc_profile.mutex);
-}
-
 
 void toggle_driver()
 {
@@ -155,25 +73,27 @@ void toggle_driver()
 
 void toggle_osc()
 {
-    if(debug_osc_enabled)
-    {
-        printf("Oscilations Stopped\n");
-        debug_osc_enabled=false;
-        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_STOP_OSC, eSetValueWithoutOverwrite);
-    }
+    xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+
+    bool enable=(stepper->get_state()!=stepper_state_t::OSCILATING);
+    if(enable) xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_STOP_OSC, eSetValueWithoutOverwrite);
     else
     {//enable
-        if(stepper->get_safe_to_osc())
-        {
-            debug_osc_enabled=true;
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
-            printf("Oscilations Started with (f=%0.2f Hz, A=%0.2f mm)\n", global_osc_profile.frequency, global_osc_profile.amplitude);
-        }
-        else
-        {
-            printf("Unsafe status - move from start\n");
-        }
+        if(stepper->get_safe_to_osc())xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
+        else printf("Unsafe status - move from start\n");
     }
+    xSemaphoreGive(stepper->get_mutex());
+
+    if(enable)
+    {
+        xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+        printf("Oscilations started with f=%0.2f Hz, A=%0.2f mm centered at %0.2f mm\n", 
+                global_move_profile->get_frequency_hz(),
+                global_move_profile->get_amplitude_mm(),
+                global_move_profile->get_center_mm());
+        xSemaphoreGive(global_move_profile->get_mutex());
+    }
+    else printf("Oscilations stopped\n");
 }
 void toggle_pickup()
 {
@@ -191,14 +111,70 @@ void toggle_pickup()
     xSemaphoreGive(stepper->get_mutex());
 }
 
+bool generic_crement(bool inc, const char* name, bool (movement_profile_t::*func)(bool))
+{
+    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+    bool result=(global_move_profile->*(func))(inc);
+    xSemaphoreGive(global_move_profile->get_mutex());
+
+    if(!result) 
+    {
+        if(inc) printf("could not increment %s\n", name);
+        else    printf("could not decrement %s\n", name);
+    }
+    return result;
+}
+void generic_print(const char* msg, float (movement_profile_t::*func)(void) const)
+{
+    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+    float val=(global_move_profile->*(func))();
+    xSemaphoreGive(global_move_profile->get_mutex());
+    printf(msg, (double)val);
+}
+
+
 const menu_entry_t menu[]=
 {
-    {"Toggle driver",       NULL,       toggle_driver,  NULL,       NULL},
-    {"Pick up/put back",   NULL,       toggle_pickup,  NULL,       NULL},
-    {"Toggle oscilations",  NULL,       toggle_osc,     NULL,       NULL},
-    {"Change frequency",    incr_freq,  print_freq,     decr_freq,  print_freq},
-    {"Change amplitude",    incr_ampl,  print_ampl,     decr_ampl,  print_ampl},
-    {"\0",                  NULL,       NULL,           NULL,       NULL,}
+    {"Toggle driver",       nullptr,   toggle_driver,  nullptr,   nullptr},
+    {"Pick up/put back",    nullptr,   toggle_pickup,  nullptr,   nullptr},
+    {"Toggle oscilations",  nullptr,   toggle_osc,     nullptr,   nullptr},
+    {"Change frequency",    
+        [](){if(generic_crement(true, "frequency", &movement_profile_t::crement_frequency_hz))
+                generic_print("f=%.2f Hz\n", &movement_profile_t::get_frequency_hz);},       
+        nullptr,
+        [](){if(generic_crement(false, "frequency", &movement_profile_t::crement_frequency_hz))
+                generic_print("f=%.2f Hz\n", &movement_profile_t::get_frequency_hz);},
+        [](){generic_print("f=%.2f Hz\n", &movement_profile_t::get_frequency_hz);}},
+    {"Change amplitude",    
+        [](){if(generic_crement(true, "amplitude", &movement_profile_t::crement_amplitude_mm))
+                generic_print("A=%.2f mm\n", &movement_profile_t::get_amplitude_mm);},       
+        nullptr,
+        [](){if(generic_crement(false, "amplitude", &movement_profile_t::crement_amplitude_mm))
+                generic_print("A=%.2f mm\n", &movement_profile_t::get_amplitude_mm);},
+        [](){generic_print("A=%.2f mm\n", &movement_profile_t::get_amplitude_mm);}},
+
+    {"Change center",    
+        [](){if(generic_crement(true, "center", &movement_profile_t::crement_center_mm))
+                generic_print("C=%.2f mm\n", &movement_profile_t::get_center_mm);},       
+        nullptr,
+        [](){if(generic_crement(false, "center", &movement_profile_t::crement_center_mm))
+                generic_print("C=%.2f mm\n", &movement_profile_t::get_center_mm);},
+        [](){generic_print("C=%.2f mm\n", &movement_profile_t::get_center_mm);}},
+    {"Change lower limit",    
+        [](){if(generic_crement(true, "lower limit", &movement_profile_t::crement_lower_limit_mm))
+                generic_print("LL=%.2f mm\n", &movement_profile_t::get_lower_limit_mm);},       
+        nullptr,
+        [](){if(generic_crement(false, "lower limit", &movement_profile_t::crement_lower_limit_mm))
+                generic_print("LL=%.2f mm\n", &movement_profile_t::get_lower_limit_mm);},
+        [](){generic_print("LL=%.2f mm\n", &movement_profile_t::get_lower_limit_mm);}},
+    {"Change upper limit",    
+        [](){if(generic_crement(true, "upper limit", &movement_profile_t::crement_upper_limit_mm))
+                generic_print("UL=%.2f mm\n", &movement_profile_t::get_upper_limit_mm);},       
+        nullptr,
+        [](){if(generic_crement(false, "upper limit", &movement_profile_t::crement_upper_limit_mm))
+                generic_print("UL=%.2f mm\n", &movement_profile_t::get_upper_limit_mm);},
+        [](){generic_print("UL=%.2f mm\n", &movement_profile_t::get_upper_limit_mm);}},
+    {"\0", nullptr, nullptr, nullptr, nullptr,}//end of list marker
 };
 
 void interface_init()

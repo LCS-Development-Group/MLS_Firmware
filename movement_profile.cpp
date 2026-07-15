@@ -54,7 +54,7 @@ bool movement_profile_t::crement_amplitude_mm(bool incr)
     {
         float new_amp=amplitude_mm+STP_OSC_AMPL_CREMENT_MM;
         if(new_amp>STP_OSC_MAX_AMPL_MM ||
-        (center_mm+new_amp/2)>upper_limit_mm ||
+        (center_mm+new_amp/2)>get_abs_upper_limit_mm() ||
         (center_mm-new_amp/2)<lower_limit_mm) return false;
         else
         {
@@ -77,7 +77,7 @@ bool movement_profile_t::crement_center_mm(bool incr)
 {
     if(incr)//increment
     {
-        if((center_mm+STP_OSC_CNTR_CREMENT_MM+amplitude_mm/2)>upper_limit_mm) return false;
+        if((center_mm+STP_OSC_CNTR_CREMENT_MM+amplitude_mm/2)>get_abs_upper_limit_mm()) return false;
         else
         {
             center_mm+=STP_OSC_CNTR_CREMENT_MM;
@@ -122,7 +122,7 @@ bool movement_profile_t::crement_upper_limit_mm(bool incr)
     if(incr)//increment
     {
         //this will be established via homing. for now hardcoded screw position
-        if((upper_limit_mm+STP_OSC_ULIM_CREMENT_MM)>TABLE_SCREW_MM) return false;
+        if((TABLE_SCREW_MM-upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<(center_mm+amplitude_mm/2)) return false;
         else
         {
             upper_limit_mm+=STP_OSC_ULIM_CREMENT_MM;
@@ -131,7 +131,7 @@ bool movement_profile_t::crement_upper_limit_mm(bool incr)
     }
     else//decrement
     {
-        if((upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<(center_mm+amplitude_mm/2)) return false;
+        if((upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<0.0f) return false;
         else
         {
             upper_limit_mm-=STP_OSC_ULIM_CREMENT_MM;

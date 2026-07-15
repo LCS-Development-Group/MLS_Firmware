@@ -36,7 +36,6 @@ void task_stepper(void *args)
             if(stepper->get_state()==OSCILATING)
             {
                 stepper->continue_osc();
-                
             }
             else 
             {
@@ -247,8 +246,6 @@ void stepper_t::continue_osc()
     // single_step.duration0=osc_profile->step_time_us/2;
     // single_step.duration1=osc_profile->step_time_us-single_step.duration0;
 
-
-    bool reset_times=false;
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     if(move_profile->get_cycle_idx()==0)//overflow so we check for stop_cond, buffer_switch etc.
     {//beggining of the cycle

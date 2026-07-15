@@ -19,7 +19,6 @@
         exit(EXIT_FAILURE);                               \
     }while(0)                                   
 
-
 /*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
@@ -84,40 +83,36 @@ public:
 
 /*settings*/
 #define TMC_CONFIRM_WRITE       true
-#define TABLE_SCREW_MM          10.0f
-#define USTEP_MULT          16
+#define TABLE_SCREW_MM          15.0f
+#define USTEP_MULT              16
 
-//frequency
-#define STP_OSC_DEF_FREQ_HZ     2.5f
+/*default values*/
+#define STP_OSC_DEF_FREQ_HZ     2.5f //frequency
+#define STP_OSC_DEF_AMPL_MM     5.0f //amplitude
+#define STP_OSC_DEF_CNTR_MM     7.5f //center
+#define STP_OSC_DEF_LLIM_MM     2.0f //lower limit
+#define STP_OSC_DEF_ULIM_MM     2.0f //upper limit (distance from screw, not absoute value)
+
+//min/max
 #define STP_OSC_MIN_FREQ_HZ     0.25f
 #define STP_OSC_MAX_FREQ_HZ     10.0f
-#define STP_OSC_FREQ_CREMENT_HZ 0.25f
-//amplitude
-#define STP_OSC_DEF_AMPL_MM     5.0f
 #define STP_OSC_MIN_AMPL_MM     0.5f
-#define STP_OSC_MAX_AMPL_MM     15.f
+#define STP_OSC_MAX_AMPL_MM     15.0f
+
+//increemnting step values
+#define STP_OSC_FREQ_CREMENT_HZ 0.25f
 #define STP_OSC_AMPL_CREMENT_MM 0.5f
-
-//center
-#define STP_OSC_DEF_CNTR_MM 7.5f
 #define STP_OSC_CNTR_CREMENT_MM 0.5f
-
-//lower limit
-#define STP_OSC_DEF_LLIM_MM 2.0f
 #define STP_OSC_LLIM_CREMENT_MM 0.5f
-
-//upper limit (moves with the screw)
-#define STP_OSC_DEF_ULIM_MM 2.0f
 #define STP_OSC_ULIM_CREMENT_MM 0.5f
-
-/*static values*/
-#define TABLE_FULL_LEN_MM   25.0f
-#define PINION_CIRC         47.123f
-#define FULLSTEPS_PER_ROT   200
 
 #define STP_PICKUP_STEP_TIME_US     2000 //slow
 #define STP_PUTBACK_STEP_TIME_US    2000 //slow
 
+/*static values (dont touch)*/
+#define TABLE_FULL_LEN_MM   25.0f
+#define PINION_CIRC         47.123f
+#define FULLSTEPS_PER_ROT   200
 
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
 struct stroke_t
@@ -154,6 +149,8 @@ class movement_profile_t
     float get_center_mm() const {return center_mm;}
     float get_lower_limit_mm() const {return lower_limit_mm;}
     float get_upper_limit_mm() const {return upper_limit_mm;}
+    float get_abs_upper_limit_mm() const {return TABLE_SCREW_MM-upper_limit_mm;}
+    
     stroke_t get_next_active_stroke() const {return cycle[active_cycle][cycle_idx];}
     void incr_cycle_idx();
     uint8_t get_cycle_idx() const {return cycle_idx;}
@@ -274,15 +271,16 @@ void interface_init();
 #define INT_SW_N_NTCODE_CLICK   4
 #define INT_SW_N_NTCODE_PRESS   5
 
-typedef void (*menu_action_t)();
+typedef void (*menu_action_t)(void);
 
-struct menu_entry_t{
+typedef struct{
     const char *title;
     menu_action_t p_click_handler;
     menu_action_t o_click_handler;
     menu_action_t n_click_handler;
     menu_action_t on_select;
-};
+}menu_entry_t;
+
 extern const menu_entry_t menu[];
 
 

@@ -34,7 +34,8 @@ esp_err_t encoder_init()
         ESP_LOGW("ENC", "field too strong: %x", status);
         return ESP_ERR_INVALID_STATE;
     }
-    ESP_LOGW("ENC", "AS5600 encoder initialized. Status: %x", status);
+
+    ESP_LOGI("ENC", "AS5600 encoder initialized. Status: %x (OK)", status);
     return ESP_OK;
 }
 

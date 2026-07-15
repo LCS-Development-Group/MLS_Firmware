@@ -33,48 +33,65 @@ void task_stepper(void *args)
         switch(ntcode)
         {
         case STP_NTCODE_MOVE_FINISHED:
-            if(stepper->get_state()==OSCILATING)
+            {stepper_state_t state=stepper->get_state();
+            switch(state)
             {
-                stepper->continue_osc();
-            }
-            else 
-            {
-                if(stepper->get_state()==stepper_state_t::PICKING_UP)
-                {
+                case stepper_state_t::OSCILATING:
+                    stepper->continue_osc();
+                    break;
+
+                case stepper_state_t::IDLE:
+                    break;
+
+                case stepper_state_t::PICKING_UP:
                     stepper->set_safe_to_osc(true);
                     stepper->set_state(stepper_state_t::IDLE);
-                }
-                else 
-                {
-                    if(stepper->get_state()==stepper_state_t::PUTTING_BACK)
-                    {
-                        stepper->set_safe_to_osc(false);
-                        stepper->set_state(stepper_state_t::PARKED);
-                    }
-                    else stepper->set_state(stepper_state_t::IDLE);
-                }
-            }
+                    stepper->update_current_position();
+
+                    #if DEBUG_GATHER_ENC_DATA
+                    {uint16_t enctck=0x00;
+                    as56_get_raw_angle(enc_dev, &enctck);
+                    xQueueSend(log_queue, &enctck, 0);
+                    xQueueSend(log_queue, &enctck, 0);
+                    xQueueSend(log_queue, &enctck, 0);}
+                    #endif
+                    break;
+
+                case stepper_state_t::PUTTING_BACK:
+                    stepper->set_safe_to_osc(false);
+                    stepper->set_state(stepper_state_t::PARKED);
+                    stepper->set_enabled(false);
+                    break;
+
+                case stepper_state_t::PARKED:
+                    break;
+
+                case stepper_state_t::MOVE_TO_CENTER:
+                    stepper->set_state(stepper_state_t::IDLE);
+                    stepper->update_current_position();
+                    break;
+            }}
+            break;
+        case STP_NTCODE_ESTOP:
+            stepper->set_enabled(false);
+            stepper->set_state(stepper_state_t::PARKED);
             break;
 
         case STP_NTCODE_START_OSC:
             stepper->start_oscillations();
-            
             break;
 
         case STP_NTCODE_STOP_OSC:
             stepper->stop_oscillations();
             break;
             
-        case STP_NTCODE_UPDATE_OSC://deprecated
-        
-            break;
-            
         case STP_NTCODE_MOVE_TO_OSC:
-            stepper->move_to_osc_from_start();
+            stepper->set_enabled(true);
+            stepper->pick_up();
             break;
             
         case STP_NTCODE_MOVE_TO_START:
-            stepper->move_to_start_from_osc();
+            stepper->put_down();
             break;
             
         case STP_NTCODE_ENABLE:
@@ -92,24 +109,10 @@ void task_stepper(void *args)
             stepper->move(10.0f, DIR_FORWARD, 1000);
             break;
             
-        
         default:
             break;
         }
         xSemaphoreGive(stepper->get_mutex());
-    }
-}
-void stepper_t::debug()
-{
-    state=stepper_state_t::MOVE_TO_POINT;
-    set_enabled(true);
-    direction_t dir=DIR_FORWARD;
-    while(true)
-    {
-        vTaskDelay(pdMS_TO_TICKS(2000));
-        move(10.0f, dir, 1000);
-        if(dir==DIR_FORWARD) dir=DIR_BACKWARD;
-        else dir=DIR_FORWARD;
     }
 }
 
@@ -148,9 +151,6 @@ void stepper_init()
     ESP_ERROR_CHECK(rmt_enable(rmt_tx));
 
     /*stepper_t class instace*/    
-    stepper=new stepper_t(global_move_profile, enc_dev);
-    if(stepper==nullptr) CRIT_ERROR("STEP", "stepper_t creation error");
-
     global_move_profile=new movement_profile_t(
         STP_OSC_DEF_FREQ_HZ,
         STP_OSC_DEF_AMPL_MM,
@@ -159,6 +159,9 @@ void stepper_init()
         STP_OSC_DEF_ULIM_MM
     );
     if(global_move_profile==nullptr) CRIT_ERROR("STEP", "move_profile creation error");
+
+    stepper=new stepper_t(global_move_profile, enc_dev);
+    if(stepper==nullptr) CRIT_ERROR("STEP", "stepper_t creation error");
 }
 
 /*stepper class*/
@@ -166,8 +169,11 @@ void stepper_init()
 stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_profile(_move_profile),  enc(_enc)
 {
     state=stepper_state_t::PARKED;
-    osc_start_pos_enc=0;
     safe_to_osc=false;
+    parked_position.mm=TABLE_SCREW_MM;//replaced with homing
+    center_position.mm=move_profile->get_center_mm();
+    current_position=parked_position;
+
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("STEP", "Mutex creation error");
 
@@ -184,8 +190,7 @@ void stepper_t::start_oscillations()
     if(state!=stepper_state_t::IDLE) return;
     state=OSCILATING;
 
-    as56_get_raw_angle(enc, &osc_start_pos_enc);
-
+    stroke_start_enctck=0xffff;
     continue_osc();
 }
 
@@ -198,61 +203,51 @@ void stepper_t::stop_oscillations()
     xSemaphoreGive(move_profile->get_mutex());
 }
 
+
+void stepper_t::apply_stroke_correction()
+{
+    
+    uint16_t enctck;
+    if(as56_get_raw_angle(enc_dev, &enctck)!=ESP_OK) return;
+    #if DEBUG_GATHER_ENC_DATA
+    xQueueSend(log_queue, &enctck, 0);
+    #endif
+
+    if(stroke_start_enctck==0xffff) //first stroke
+    {
+        stroke_start_enctck=enctck;
+        return;
+    }
+
+    int32_t encoder_delta=(int32_t)enctck-(int32_t)stroke_start_enctck;
+
+    if(encoder_delta>2048) encoder_delta-=4096;
+    else if(encoder_delta<-2048) encoder_delta+=4096;
+    if(encoder_delta<0) encoder_delta=-encoder_delta;
+
+    stroke_start_enctck=enctck;//for next stroke
+
+    stroke_t prev_stroke=move_profile->get_prev_active_stroke();
+    int32_t expected_enctck=(int32_t)(prev_stroke.steps_num*STP_ENCTCK_PER_USTEP);
+    int32_t error=expected_enctck-encoder_delta;
+
+    if(error>STP_CORR_HIST_ENCTCK) move_profile->set_stroke_correction(STP_CORR_USTEPS);
+    else if(error<(-STP_CORR_HIST_ENCTCK)) move_profile->set_stroke_correction(-STP_CORR_USTEPS);
+}
+
+
 void stepper_t::continue_osc()
 {
-    // if(osc_profile->current_dir==DIR_FORWARD)
-    // {//midway point
-    //     set_direction(DIR_BACKWARD);
-    //     osc_profile->current_dir=DIR_BACKWARD;
-    // }
-    // else
-    // {//beggining of the period
-    //     if(osc_profile->stop_cond==true)
-    //     {
-    //         state=IDLE;
-    //         osc_profile->stop_cond=false;
-    //         xSemaphoreGive(osc_profile->mutex);
-    //         return;
-    //     }
-    //     set_direction(DIR_FORWARD);
-    //     osc_profile->current_dir=DIR_FORWARD;
-
-    //     uint16_t cur_enc_pos;
-    //     as56_get_raw_angle(enc, &cur_enc_pos);
-    //     if(cur_enc_pos!=0xFFFF)//encoder ERROR value
-    //     {
-    //         int16_t raw_delta=(int16_t)(cur_enc_pos-osc_start_pos_enc);
-    //         if(raw_delta>2048)  raw_delta-=4096;
-    //         if(raw_delta<-2048) raw_delta+=4096;
-    //         osc_delta_start_pos_enc=raw_delta;
-    //     }
-
-    //     if(osc_profile->scheduled_update==true)
-    //     {
-    //         osc_profile->scheduled_update=false;
-    //         update_oscillations();
-    //     }
-    // }
-    // rmt_transmit_config_t rmt_tx_cfg={};
-    
-    // if(abs(osc_delta_start_pos_enc)>STP_OSC_DELTA_START_ENC_THR && osc_profile->current_dir==DIR_FORWARD)
-    // {//correction for outbound move
-    //     int32_t compensated_steps=(int32_t)osc_profile->total_steps - osc_delta_start_pos_enc/STP_ENC_PER_USTEP;
-    //     if(compensated_steps<1) compensated_steps=1;
-    //     rmt_tx_cfg.loop_count=(uint32_t)compensated_steps;
-    // }
-    // else rmt_tx_cfg.loop_count=osc_profile->total_steps;
-
-    // single_step.duration0=osc_profile->step_time_us/2;
-    // single_step.duration1=osc_profile->step_time_us-single_step.duration0;
-
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
+    apply_stroke_correction();
+
     if(move_profile->get_cycle_idx()==0)//overflow so we check for stop_cond, buffer_switch etc.
     {//beggining of the cycle
         if(move_profile->get_stop_cond())
         {
             state=IDLE;
             move_profile->set_stop_cond(false);
+            move_profile->reset_cycle_idx();
             xSemaphoreGive(move_profile->get_mutex());
             return;
         }
@@ -260,11 +255,14 @@ void stepper_t::continue_osc()
             move_profile->switch_cycles();
     }
     stroke_t next_stroke=move_profile->get_next_active_stroke();
+    move_profile->incr_cycle_idx();
     xSemaphoreGive(move_profile->get_mutex());
 
     rmt_transmit_config_t rmt_tx_cfg={};
 
-    rmt_tx_cfg.loop_count=next_stroke.steps_num;
+    int32_t corrected_steps=next_stroke.steps_num+next_stroke.correcting_steps;
+    if(corrected_steps<1) corrected_steps=1;
+    rmt_tx_cfg.loop_count=corrected_steps;
     single_step.duration0=next_stroke.step_time_us/2;
     single_step.duration1=next_stroke.step_time_us-single_step.duration0;
     set_direction(next_stroke.direction);
@@ -272,6 +270,11 @@ void stepper_t::continue_osc()
     ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
 }
 
+void stepper_t::update_current_position()
+{
+    as56_get_raw_angle(enc, &current_position.enctck);
+    current_position.mm=parked_position.mm+(enc_pos_to_distance(current_position.enctck, parked_position.enctck));//HOMING HERE
+}
             
 
 void stepper_t::move(float distance, direction_t direction, uint16_t step_time_us)
@@ -292,28 +295,43 @@ void stepper_t::move(float distance, direction_t direction, uint16_t step_time_u
     ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
 }
 
-void stepper_t::move_to_osc_from_start()
+void stepper_t::pick_up()
 {
-    if(state!=stepper_state_t::PARKED) return;//reject if not at start position
-    state=stepper_state_t::PICKING_UP;
+    if(state!=stepper_state_t::PARKED) return;//reject if not at parked position
+    this->state=stepper_state_t::PICKING_UP;
+    as56_get_raw_angle(enc, &parked_position.enctck);
+    #if DEBUG_GATHER_ENC_DATA
+    xQueueSend(log_queue, &parked_position.enctck, 0);
+    xQueueSend(log_queue, &parked_position.enctck, 0);
+    xQueueSend(log_queue, &parked_position.enctck, 0);
+    #endif
 
-    as56_get_raw_angle(enc, &absolute_start_pos_enc);
-    //move(TABLE_START_MARGIN_MM, direction_t::DIR_FORWARD, STP_PICKUP_STEP_TIME_US);
+    current_position=parked_position;
+
+    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+    float destination_mm=global_move_profile->get_center_mm();
+    xSemaphoreGive(global_move_profile->get_mutex());
+
+    move_to(destination_mm);
 }
 
-void stepper_t::move_to_start_from_osc()
+void stepper_t::put_down()
 {
-    if(state!=stepper_state_t::IDLE) return;
-    state=stepper_state_t::PUTTING_BACK;
-    safe_to_osc=false;
+    if(state!=stepper_state_t::IDLE) return;//reject if not at parked position
+    this->state=stepper_state_t::PUTTING_BACK;
 
-    uint16_t cur_pos_enc;
-    as56_get_raw_angle(enc, &cur_pos_enc);
-    move(
-        enc_pos_to_distance(cur_pos_enc, absolute_start_pos_enc)-0.25f,
-        direction_t::DIR_BACKWARD,
-        STP_PUTBACK_STEP_TIME_US
-    );
+    update_current_position();
+    move_to(parked_position.mm);
+}
+
+void stepper_t::move_to(float destination_mm)
+{
+    float distance=destination_mm-current_position.mm;
+
+    printf("from %0.2f to %0.2f\n", current_position.mm, destination_mm);
+
+    if(distance<0.0f)   move((-1)*distance, direction_t::DIR_BACKWARD, STP_MOVE_TO_STEP_TIME_US);
+    else                move(distance, direction_t::DIR_FORWARD, STP_MOVE_TO_STEP_TIME_US);
 }
 
 float stepper_t::enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc)
@@ -322,7 +340,7 @@ float stepper_t::enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc)
     if(delta_enc>2048) delta_enc-=4096;
     else if(delta_enc<-2048) delta_enc+=4096;
     float distance_mm=((float)delta_enc/4096.0f*PINION_CIRC);
-    return (distance_mm<0.0f) ? -distance_mm : distance_mm;
+    return distance_mm;
 }
 
 void stepper_t::set_enabled(bool _enabled)
@@ -334,8 +352,8 @@ void stepper_t::set_enabled(bool _enabled)
 
 void stepper_t::set_direction(direction_t direction)
 {
-    if(direction==DIR_FORWARD) gpio_set_level(DIR_GPIO, 0);
-    else gpio_set_level(DIR_GPIO, 1);
+    if(direction==DIR_FORWARD) gpio_set_level(DIR_GPIO, 1);
+    else gpio_set_level(DIR_GPIO, 0);
 
     esp_rom_delay_us(1);//safety
 }

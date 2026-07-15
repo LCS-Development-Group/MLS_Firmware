@@ -34,7 +34,7 @@ void task_interface(void *args)
             break;
             
         case INT_SW_O_NTCODE_PRESS:
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_DISABLE, eSetValueWithoutOverwrite);
+            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_ESTOP, eSetValueWithoutOverwrite);
             printf("\n<ESTOP>\n");
             break;
             
@@ -74,27 +74,36 @@ void toggle_driver()
 void toggle_osc()
 {
     xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+    stepper_state_t state=stepper->get_state();
+    bool safe=stepper->get_safe_to_osc();
+    xSemaphoreGive(stepper->get_mutex());
+    
+    if(state==stepper_state_t::IDLE)
+    {
+        if(safe) 
+        {
+            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
 
-    bool enable=(stepper->get_state()!=stepper_state_t::OSCILATING);
-    if(enable) xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_STOP_OSC, eSetValueWithoutOverwrite);
-    else
-    {//enable
-        if(stepper->get_safe_to_osc())xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
+            xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+            printf("Oscilations started with f=%0.2f Hz, A=%0.2f mm centered at %0.2f mm\n", 
+                    global_move_profile->get_frequency_hz(),
+                    global_move_profile->get_amplitude_mm(),
+                    global_move_profile->get_center_mm());
+            xSemaphoreGive(global_move_profile->get_mutex());
+        }
         else printf("Unsafe status - move from start\n");
     }
-    xSemaphoreGive(stepper->get_mutex());
-
-    if(enable)
+    else 
     {
-        xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
-        printf("Oscilations started with f=%0.2f Hz, A=%0.2f mm centered at %0.2f mm\n", 
-                global_move_profile->get_frequency_hz(),
-                global_move_profile->get_amplitude_mm(),
-                global_move_profile->get_center_mm());
-        xSemaphoreGive(global_move_profile->get_mutex());
+        if(state==stepper_state_t::OSCILATING)
+        {
+            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_STOP_OSC, eSetValueWithoutOverwrite);
+            printf("Oscilations stopped\n");
+        }
+        else printf("Non-compatible state\n");
     }
-    else printf("Oscilations stopped\n");
 }
+
 void toggle_pickup()
 {
     xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);

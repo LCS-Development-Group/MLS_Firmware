@@ -19,6 +19,10 @@
         exit(EXIT_FAILURE);                               \
     }while(0)                                   
 
+extern QueueHandle_t log_queue;
+
+#define DEBUG_GATHER_ENC_DATA false
+
 /*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
@@ -83,13 +87,13 @@ public:
 
 /*settings*/
 #define TMC_CONFIRM_WRITE       true
-#define TABLE_SCREW_MM          15.0f
+#define TABLE_SCREW_MM          20.0f
 #define USTEP_MULT              16
 
 /*default values*/
-#define STP_OSC_DEF_FREQ_HZ     2.5f //frequency
-#define STP_OSC_DEF_AMPL_MM     5.0f //amplitude
-#define STP_OSC_DEF_CNTR_MM     7.5f //center
+#define STP_OSC_DEF_FREQ_HZ     1.0f //frequency
+#define STP_OSC_DEF_AMPL_MM     2.0f //amplitude
+#define STP_OSC_DEF_CNTR_MM     15.0f //center
 #define STP_OSC_DEF_LLIM_MM     2.0f //lower limit
 #define STP_OSC_DEF_ULIM_MM     2.0f //upper limit (distance from screw, not absoute value)
 
@@ -106,8 +110,7 @@ public:
 #define STP_OSC_LLIM_CREMENT_MM 0.5f
 #define STP_OSC_ULIM_CREMENT_MM 0.5f
 
-#define STP_PICKUP_STEP_TIME_US     2000 //slow
-#define STP_PUTBACK_STEP_TIME_US    2000 //slow
+#define STP_MOVE_TO_STEP_TIME_US    2000 //slow
 
 /*static values (dont touch)*/
 #define TABLE_FULL_LEN_MM   25.0f
@@ -120,6 +123,7 @@ struct stroke_t
     direction_t direction;
     uint16_t step_time_us;
     uint32_t steps_num;
+    int32_t correcting_steps;
 };
 
 class movement_profile_t
@@ -152,8 +156,12 @@ class movement_profile_t
     float get_abs_upper_limit_mm() const {return TABLE_SCREW_MM-upper_limit_mm;}
     
     stroke_t get_next_active_stroke() const {return cycle[active_cycle][cycle_idx];}
+    stroke_t get_prev_active_stroke();
+
     void incr_cycle_idx();
+    void reset_cycle_idx() {cycle_idx=0;}
     uint8_t get_cycle_idx() const {return cycle_idx;}
+    
     bool get_stop_cond() const {return stop_cond;}
     bool get_scheduled_switch() const {return scheduled_switch;}
 
@@ -164,6 +172,7 @@ class movement_profile_t
     bool crement_lower_limit_mm(bool incr);
     bool crement_upper_limit_mm(bool incr);
     void set_stop_cond(bool _cond){stop_cond=_cond;}
+    void set_stroke_correction(int32_t correction);
 
     void recalculate_inactive_cycle();
     void switch_cycles();
@@ -181,7 +190,7 @@ void stepper_init();
 
 #define STP_NTCODE_START_OSC        0
 #define STP_NTCODE_STOP_OSC         1
-#define STP_NTCODE_UPDATE_OSC       2
+#define STP_NTCODE_ESTOP            2
 #define STP_NTCODE_MOVE_TO_OSC      3
 #define STP_NTCODE_MOVE_TO_START    4
 #define STP_NTCODE_ENABLE           5
@@ -197,14 +206,27 @@ extern rmt_copy_encoder_config_t copy_encoder_config;
 extern rmt_symbol_word_t single_step;
 enum stepper_state_t {
     IDLE,
-    MOVE_TO_POINT, 
+    MOVE_TO_CENTER, 
     OSCILATING, 
     PUTTING_BACK,
     PICKING_UP,
     PARKED};
 
-#define STP_OSC_DELTA_START_ENC_THR     4
-#define STP_ENC_PER_USTEP               ((float)4096/(FULLSTEPS_PER_ROT*USTEP_MULT)) //for 16usteppin this is 1.28f
+#define STP_ENCTCK_PER_MM       86.921f
+#define STP_MM_PER_ENCTCK       0.0115f
+#define STP_ENCTCK_PER_ROT      4096.0f
+#define STP_ENCTCK_PER_USTEP    (20.48f/USTEP_MULT) //for 16ustep this is 1.28f
+
+#define STP_CORR_HIST_ENCTCK    5
+#define STP_CORR_USTEPS         5
+#define STP_CORR_MAX_USTEPS     50
+
+typedef struct
+{
+    float mm;
+    uint16_t enctck;
+}pos_pack_t;
+
 class stepper_t
 {
     SemaphoreHandle_t mutex;
@@ -216,9 +238,12 @@ class stepper_t
     bool safe_to_osc;//with the use of more states - this might be redundant
     movement_profile_t *move_profile;
     i2c_dev_t* enc;
-    uint16_t osc_start_pos_enc;
-    uint16_t absolute_start_pos_enc;
-    int16_t osc_delta_start_pos_enc;
+
+    pos_pack_t parked_position;
+    pos_pack_t center_position;
+    pos_pack_t current_position;
+
+    uint16_t stroke_start_enctck;
 
 public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
@@ -226,31 +251,30 @@ public:
     void stop_oscillations();
     void continue_osc();
 
-    //those two to be replaced later
-    void move_to_osc_from_start();
-    void move_to_start_from_osc();
-
-    void debug();
+    void update_current_position();
 
     void move(float distance, direction_t direction, uint16_t step_time_us);
+    void move_to(float destination_mm);
+    
+    void pick_up();
+    void put_down();
+
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
-
     void set_safe_to_osc(bool safe){safe_to_osc=safe;}
-
     void set_idle_state() {state=IDLE;}
+
     void set_state(stepper_state_t _state) {state=_state;}
     bool get_enabled() const {return enabled;}
     bool get_safe_to_osc() const {return safe_to_osc;}
 
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}
-    int16_t get_osc_delta_pos_enc() const {return osc_delta_start_pos_enc;}
 
 
 private:
-    
     float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
+    void apply_stroke_correction();
 };
 extern stepper_t *stepper;
 

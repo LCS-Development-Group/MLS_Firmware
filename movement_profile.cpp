@@ -9,8 +9,7 @@ lower_limit_mm(_lower_limit), upper_limit_mm(_upper_limit)
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("MProfile", "mutex creation error");
     
-
-    cycle_idx=0;
+    reset_cycle_idx();
     stop_cond=false;
 
     cycle[0][0].direction=DIR_FORWARD;
@@ -34,7 +33,8 @@ bool movement_profile_t::crement_frequency_hz(bool incr)
         else
         {
             frequency_hz+=STP_OSC_FREQ_CREMENT_HZ;
-            return true; 
+            global_move_profile->recalculate_inactive_cycle();
+            return true;
         }
     }
     else//decrement
@@ -43,7 +43,8 @@ bool movement_profile_t::crement_frequency_hz(bool incr)
         else
         {
             frequency_hz-=STP_OSC_FREQ_CREMENT_HZ;
-            return true; 
+            global_move_profile->recalculate_inactive_cycle();
+            return true;
         }
     }
 }
@@ -59,6 +60,7 @@ bool movement_profile_t::crement_amplitude_mm(bool incr)
         else
         {
             amplitude_mm+=STP_OSC_AMPL_CREMENT_MM;
+            global_move_profile->recalculate_inactive_cycle();
             return true;
         }
     }
@@ -68,6 +70,7 @@ bool movement_profile_t::crement_amplitude_mm(bool incr)
         else
         {
             amplitude_mm-=STP_OSC_AMPL_CREMENT_MM;
+            global_move_profile->recalculate_inactive_cycle();
             return true;
         }
     }
@@ -153,6 +156,10 @@ void movement_profile_t::recalculate_inactive_cycle()
     cycle[!active_cycle][1].step_time_us=step_time_us;
     cycle[!active_cycle][2].step_time_us=step_time_us;
 
+    cycle[!active_cycle][0].correcting_steps=0;
+    cycle[!active_cycle][1].correcting_steps=0;
+    cycle[!active_cycle][2].correcting_steps=0;
+
     scheduled_switch=true;
 }
 
@@ -187,4 +194,24 @@ uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period
     }
     if(step_time_us<2) step_time_us=2;
     return step_time_us;
+}
+
+void movement_profile_t::set_stroke_correction(int32_t correction)
+{
+    uint8_t prev=cycle_idx-1;
+    if(prev==255) prev=2;
+
+    cycle[active_cycle][prev].correcting_steps+=correction;
+    if(cycle[active_cycle][prev].correcting_steps>STP_CORR_MAX_USTEPS)
+        cycle[active_cycle][prev].correcting_steps=STP_CORR_MAX_USTEPS;
+    else if(cycle[active_cycle][prev].correcting_steps<-STP_CORR_MAX_USTEPS)
+        cycle[active_cycle][prev].correcting_steps=-STP_CORR_MAX_USTEPS;
+}
+
+stroke_t movement_profile_t::get_prev_active_stroke()
+{
+    uint8_t prev=cycle_idx-1;
+    if(prev==255) prev=2;
+
+    return cycle[active_cycle][prev];
 }

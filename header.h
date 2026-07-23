@@ -118,6 +118,7 @@ public:
 #define TABLE_FULL_LEN_MM   25.0f
 #define PINION_CIRC         47.123f
 #define FULLSTEPS_PER_ROT   200
+#define USTEPS_PER_MM       4.244f*USTEP_MULT
 
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
 struct stroke_t
@@ -224,62 +225,59 @@ enum stepper_state_t {
 #define STP_CORR_USTEPS         5
 #define STP_CORR_MAX_USTEPS     50
 
-typedef struct
-{
-    float mm;
-    uint16_t enctck;
-}pos_pack_t;
-
+#define MAX_STROKE_STEPS    2000 //arbitrary
 class stepper_t
 {
     SemaphoreHandle_t mutex;
     stepper_state_t state;
-
     tmc22_t *tmc_driver;
-
     bool enabled;
     bool safe_to_osc;//with the use of more states - this might be redundant
     movement_profile_t *move_profile;
     i2c_dev_t* enc;
 
-    pos_pack_t parked_position;
-    pos_pack_t center_position;
-    pos_pack_t current_position;
+    int32_t absolute_enctck;
+    uint16_t last_raw_enctck;
 
-    uint16_t stroke_start_enctck;
-
+    rmt_symbol_word_t stroke_buffer[MAX_STROKE_STEPS]; //holds the acceleration ramp
 public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
+    
+    //high level commands
+    void pick_up();
+    void put_down();
     void start_oscillations();
     void stop_oscillations();
     void continue_osc();
 
-    void update_current_position();
-
-    void move(float distance, direction_t direction, uint16_t step_time_us);
+    //high level commands
+    void move(float distance, direction_t direction, uint32_t total_time_us);
     void move_to(float destination_mm);
-    
-    void pick_up();
-    void put_down();
-
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
     void set_safe_to_osc(bool safe){safe_to_osc=safe;}
     void set_idle_state() {state=IDLE;}
-
     void set_state(stepper_state_t _state) {state=_state;}
+    
+
+    //gettery
     bool get_enabled() const {return enabled;}
     bool get_safe_to_osc() const {return safe_to_osc;}
-    float debug_get_current_position_mm() const {return current_position.mm;}
-    uint16_t debug_get_current_position_enctck() const {return current_position.enctck;}
-
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}
 
 
+
+    void update_absolute_position_enctck();
+    float get_current_pos_mm() const {return (float)absolute_enctck*STP_MM_PER_ENCTCK;}
+    int32_t get_absolute_enctck() const {return absolute_enctck;}
+    uint16_t get_last_raw_enctck() const {return last_raw_enctck;}
+
 private:
     float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
     void apply_stroke_correction();
+
+    void execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us);
 };
 extern stepper_t *stepper;
 

@@ -221,8 +221,8 @@ void movement_profile_t::incr_cycle_idx()
 
 uint32_t distance_to_uSteps(float distance_mm)
 {
-    float steps=(distance_mm*FULLSTEPS_PER_ROT*USTEP_MULT)/PINION_CIRC;
-    return (uint32_t)(steps + 0.5f);
+    if(distance_mm<=0.0f) distance_mm*=(-1);
+    return (uint32_t)(distance_mm*USTEPS_PER_MM+0.5f);
 }
 
 uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period)

@@ -47,6 +47,7 @@ void task_stepper(void *args)
                     stepper->set_safe_to_osc(true);
                     stepper->set_state(stepper_state_t::IDLE);
                     stepper->update_current_position();
+                    printf("current %0.2fmm (%d)\n", stepper->debug_get_current_position_mm(), stepper->debug_get_current_position_enctck());
 
                     #if DEBUG_GATHER_ENC_DATA
                     {uint16_t enctck=0x00;
@@ -60,6 +61,8 @@ void task_stepper(void *args)
                 case stepper_state_t::PUTTING_BACK:
                     stepper->set_safe_to_osc(false);
                     stepper->set_state(stepper_state_t::PARKED);
+                    stepper->update_current_position();
+                    printf("current %0.2fmm (%d)\n", stepper->debug_get_current_position_mm(), stepper->debug_get_current_position_enctck());
                     stepper->set_enabled(false);
                     break;
 

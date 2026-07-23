@@ -9,6 +9,8 @@ lower_limit_mm(_lower_limit), upper_limit_mm(_upper_limit)
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("MProfile", "mutex creation error");
     
+    this->adjust_default_settings();
+
     reset_cycle_idx();
     stop_cond=false;
 
@@ -25,6 +27,46 @@ lower_limit_mm(_lower_limit), upper_limit_mm(_upper_limit)
     active_cycle=0;
     scheduled_switch=false;
 }
+
+void movement_profile_t::adjust_default_settings()
+{
+    /*default values checking*/
+    /*center and amplitude are codependent*/
+    /*center is adjusted only on the limits*/
+    /*amplitdude is adjusted based on limits and center*/
+    if(center_mm<lower_limit_mm)
+    {
+        center_mm=lower_limit_mm+2;
+        #if DEBUG_MOV_OVERRIDE_MSG
+        ESP_LOGW("MOV", "center override: %0.2f", amplitude_mm);
+        #endif
+    }
+    else if(center_mm>get_abs_upper_limit_mm())
+    {
+        center_mm=lower_limit_mm-2;
+        #if DEBUG_MOV_OVERRIDE_MSG
+        ESP_LOGW("MOV", "center override: %0.2f", amplitude_mm);
+        #endif
+    }
+
+    if((center_mm-amplitude_mm/2)<lower_limit_mm)
+    {//too small amplitude
+        amplitude_mm=2*(center_mm-lower_limit_mm);
+
+        #if DEBUG_MOV_OVERRIDE_MSG
+        ESP_LOGW("MOV", "amplitude override: %0.2f", amplitude_mm);
+        #endif
+    }
+    else if((center_mm+amplitude_mm/2)>get_abs_upper_limit_mm())
+    {
+        amplitude_mm=2*(get_abs_upper_limit_mm()-center_mm);
+        #if DEBUG_MOV_OVERRIDE_MSG
+        ESP_LOGW("MOV", "amplitude override: %0.2f", amplitude_mm);
+        #endif
+    }
+}
+
+
 bool movement_profile_t::crement_frequency_hz(bool incr)
 {
     if(incr)//increment

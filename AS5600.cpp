@@ -6,13 +6,23 @@ esp_err_t encoder_init()
 {
     enc_dev=new i2c_dev_t;
     
-    ESP_ERROR_CHECK(as56_init_dev(
+    esp_err_t err=as56_init_dev(
         enc_dev,
         ENC_ADDR,
         ENC_I2C_PORT,
         I2C0_SDA,
         I2C0_SCL
-    ));
+    );
+    #if DEBUG_AS56_MISSING_FAIL
+        ESP_ERROR_CHECK(err);//exit on fail
+    #else
+        if(err!=ESP_OK) 
+        {
+            ESP_LOGE("ENC", "No device detected, check and reset");
+            vTaskDelay(portMAX_DELAY);
+            return err;
+        }
+    #endif
     ESP_ERROR_CHECK(as56_set_SF(enc_dev, as56_SF_t::SF4));
 
     uint8_t status;

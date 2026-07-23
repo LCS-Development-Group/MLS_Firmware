@@ -21,7 +21,9 @@
 
 extern QueueHandle_t log_queue;
 
-#define DEBUG_GATHER_ENC_DATA false
+#define DEBUG_GATHER_ENC_DATA   true
+#define DEBUG_MOV_OVERRIDE_MSG  true
+#define DEBUG_AS56_MISSING_FAIL false
 
 /*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5
@@ -87,13 +89,13 @@ public:
 
 /*settings*/
 #define TMC_CONFIRM_WRITE       true
-#define TABLE_SCREW_MM          20.0f
+#define TABLE_SCREW_MM          15.05f
 #define USTEP_MULT              16
 
 /*default values*/
-#define STP_OSC_DEF_FREQ_HZ     1.0f //frequency
-#define STP_OSC_DEF_AMPL_MM     2.0f //amplitude
-#define STP_OSC_DEF_CNTR_MM     15.0f //center
+#define STP_OSC_DEF_FREQ_HZ     2.50f //frequency
+#define STP_OSC_DEF_AMPL_MM     6.0f //amplitude
+#define STP_OSC_DEF_CNTR_MM     7.50f //center
 #define STP_OSC_DEF_LLIM_MM     2.0f //lower limit
 #define STP_OSC_DEF_ULIM_MM     2.0f //upper limit (distance from screw, not absoute value)
 
@@ -177,6 +179,7 @@ class movement_profile_t
     void recalculate_inactive_cycle();
     void switch_cycles();
 
+    void adjust_default_settings();
     private:
 };
 extern movement_profile_t *global_move_profile;
@@ -267,6 +270,8 @@ public:
     void set_state(stepper_state_t _state) {state=_state;}
     bool get_enabled() const {return enabled;}
     bool get_safe_to_osc() const {return safe_to_osc;}
+    float debug_get_current_position_mm() const {return current_position.mm;}
+    uint16_t debug_get_current_position_enctck() const {return current_position.enctck;}
 
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}

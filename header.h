@@ -93,8 +93,8 @@ public:
 #define USTEP_MULT              16
 
 /*default values*/
-#define STP_OSC_DEF_FREQ_HZ     2.50f //frequency
-#define STP_OSC_DEF_AMPL_MM     6.0f //amplitude
+#define STP_OSC_DEF_FREQ_HZ     0.5f //frequency
+#define STP_OSC_DEF_AMPL_MM     2.0f //amplitude
 #define STP_OSC_DEF_CNTR_MM     7.50f //center
 #define STP_OSC_DEF_LLIM_MM     2.0f //lower limit
 #define STP_OSC_DEF_ULIM_MM     2.0f //upper limit (distance from screw, not absoute value)
@@ -112,7 +112,6 @@ public:
 #define STP_OSC_LLIM_CREMENT_MM 0.5f
 #define STP_OSC_ULIM_CREMENT_MM 0.5f
 
-#define STP_MOVE_TO_STEP_TIME_US    2000 //slow
 
 /*static values (dont touch)*/
 #define TABLE_FULL_LEN_MM   25.0f
@@ -124,9 +123,11 @@ enum direction_t{DIR_FORWARD, DIR_BACKWARD};
 struct stroke_t
 {
     direction_t direction;
-    uint16_t step_time_us;
-    uint32_t steps_num;
-    int32_t correcting_steps;
+    uint32_t total_time_us;
+    int32_t steps_corr_static;//tuned during many periods (I fron PI)
+    int32_t abs_peak_enctck;
+
+    int8_t errors_sign_num;//incr/decr for each period. if it reaches a threshold then incr/decr static correction
 };
 
 class movement_profile_t
@@ -135,13 +136,18 @@ class movement_profile_t
     float amplitude_mm;//movent is between center +/- amp/2
     float center_mm;
 
+    bool freq_change_flag;
+    bool ampcenter_change_flag;
+
     float lower_limit_mm;
     float upper_limit_mm;
 
     SemaphoreHandle_t mutex;
-    stroke_t cycle[2][3];
-    uint8_t cycle_idx;
-    uint8_t active_cycle;
+    stroke_t cycle[2][2];
+    bool stroke_idx;
+    bool which_active;
+
+
     bool stop_cond;
     bool scheduled_switch;
 
@@ -158,13 +164,12 @@ class movement_profile_t
     float get_upper_limit_mm() const {return upper_limit_mm;}
     float get_abs_upper_limit_mm() const {return TABLE_SCREW_MM-upper_limit_mm;}
     
-    stroke_t get_next_active_stroke() const {return cycle[active_cycle][cycle_idx];}
-    stroke_t get_prev_active_stroke();
+    stroke_t* get_current_active_stroke() {return &(cycle[which_active][stroke_idx]);}
+    stroke_t* get_active_stroke(bool _stroke_idx) {return &(cycle[which_active][stroke_idx]);}
+    stroke_t* get_stroke(bool _stroke_idx, bool _which_active) {return &(cycle[_which_active][stroke_idx]);}
 
-    void incr_cycle_idx();
-    void reset_cycle_idx() {cycle_idx=0;}
-    uint8_t get_cycle_idx() const {return cycle_idx;}
-    
+    bool get_stroke_idx() const {return stroke_idx;}
+    bool get_which_active() const {return which_active;}
     bool get_stop_cond() const {return stop_cond;}
     bool get_scheduled_switch() const {return scheduled_switch;}
 
@@ -175,11 +180,13 @@ class movement_profile_t
     bool crement_lower_limit_mm(bool incr);
     bool crement_upper_limit_mm(bool incr);
     void set_stop_cond(bool _cond){stop_cond=_cond;}
-    void set_stroke_correction(int32_t correction);
 
-    void recalculate_inactive_cycle();
-    void switch_cycles();
 
+    void incr_stroke_idx(){stroke_idx=!stroke_idx;}
+    void switch_stroke_buffers();
+    void reset_stroke_idx() {stroke_idx=0;}
+    void recalculate_cycle(bool _which);
+    
     void adjust_default_settings();
     private:
 };
@@ -211,6 +218,7 @@ extern rmt_symbol_word_t single_step;
 enum stepper_state_t {
     IDLE, 
     OSCILATING, 
+    OSC_START,
     POSITIONING,
     PARKING,
     PARKED};
@@ -219,16 +227,23 @@ enum stepper_state_t {
 #define STP_MM_PER_ENCTCK       0.0115f
 #define STP_ENCTCK_PER_ROT      4096.0f
 #define STP_ENCTCK_PER_USTEP    (20.48f/USTEP_MULT) //for 16ustep this is 1.28f
+#define STP_MAX_STROKE_STEPS    3200 //arbitrary
 
 #define STP_CORR_HIST_ENCTCK    5
 #define STP_CORR_USTEPS         5
 #define STP_CORR_MAX_USTEPS     50
 
-#define STP_MAX_STROKE_STEPS                2000 //arbitrary
+#define STP_OSC_CORRSTA_MAX_STEPS       50
+#define STP_OSC_CORRSTA_THR_STEPS       5
+#define STP_OSC_CORRSTA_THR_PERIODS     5
+#define STP_OSC_CORRSTA_CRMNT_STEPS     5
+
 #define STP_MOVETO_CORR_MAX_RETRY           3
 #define STP_MOVETO_CORR_POS_TOLERNACE_MM    0.05f
 #define STP_MOVETO_DEF_SPEED_MMPSEC         5.0f
+#define STP_MOVETO_CORR_RETVAL_CONTINUE     3
 class stepper_t
+
 {
     SemaphoreHandle_t mutex;
     stepper_state_t state;
@@ -264,7 +279,7 @@ public:
     void set_direction(direction_t direction);
     void set_idle_state() {state=IDLE;}
     void set_state(stepper_state_t _state) {state=_state;}
-    bool correct_move_to();
+    uint8_t correct_move_to();
 
     //gettery
     bool get_enabled() const {return enabled;}
@@ -279,8 +294,7 @@ public:
     uint16_t get_last_raw_enctck() const {return last_raw_enctck;}
 
 private:
-    float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
-    void apply_stroke_correction();
+    float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);//?
 
     esp_err_t execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
 };

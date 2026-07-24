@@ -43,54 +43,49 @@ void task_stepper(void *args)
                 case stepper_state_t::IDLE:
                     break;
 
-                case stepper_state_t::PICKING_UP:
-                    stepper->set_safe_to_osc(true);
-                    stepper->set_state(stepper_state_t::IDLE);
+                case stepper_state_t::POSITIONING:
+                    if(stepper->correct_move_to())//aplies corrective steps. True means no more correction and move_to is finished
+                        stepper->set_state(stepper_state_t::IDLE);
                     break;
 
-                case stepper_state_t::PUTTING_BACK:
-                    stepper->set_safe_to_osc(false);
-                    stepper->set_state(stepper_state_t::PARKED);
-                    stepper->set_enabled(false);
+                case stepper_state_t::PARKING:
+                    if(stepper->correct_move_to())
+                    {
+                        stepper->set_state(stepper_state_t::PARKED);
+                        stepper->set_enabled(false);
+                    }
                     break;
 
                 case stepper_state_t::PARKED:
-                    break;
-
-                case stepper_state_t::MOVE_TO_CENTER:
-                    stepper->set_state(stepper_state_t::IDLE);
+                    //do nothing
                     break;
             }}
             break;
-        case STP_NTCODE_ESTOP:
+        case STP_NTCODE_ESTOP://warning, this slams the table
             stepper->set_enabled(false);
             stepper->set_state(stepper_state_t::PARKED);
             break;
 
         case STP_NTCODE_START_OSC:
-            stepper->start_oscillations();
+            //stepper->start_oscillations();
             break;
 
         case STP_NTCODE_STOP_OSC:
-            stepper->stop_oscillations();
+            //stepper->stop_oscillations();
             break;
             
-        case STP_NTCODE_MOVE_TO_OSC:
+        case STP_NTCODE_PICK_UP:
             stepper->set_enabled(true);
-            stepper->set_state(stepper_state_t::PICKING_UP);
-            stepper->move(10.0f, DIR_FORWARD, 2000000);
-            //stepper->set_enabled(true);
-            //stepper->pick_up();
+            stepper->pick_up();
             break;
             
-        case STP_NTCODE_MOVE_TO_START:
-            stepper->set_state(stepper_state_t::PUTTING_BACK);
-            stepper->move(10.0f, DIR_BACKWARD, 2000000);
-            //stepper->put_down();
+        case STP_NTCODE_PUT_DOWN:
+            stepper->put_down();
             break;
             
         case STP_NTCODE_ENABLE:
             stepper->set_enabled(true);
+            stepper->reset_aboslute_pos_accumulator();
             break;
             
         case STP_NTCODE_DISABLE:
@@ -157,17 +152,13 @@ void stepper_init()
 }
 
 /*stepper class*/
-
 stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_profile(_move_profile),  enc(_enc)
 {
     state=stepper_state_t::PARKED;
-    safe_to_osc=false;
     
-    as56_get_raw_angle(enc, &last_raw_enctck);
-    absolute_enctck=TABLE_SCREW_MM*STP_ENCTCK_PER_MM;//replace with homing
-    update_absolute_position_enctck();
+    reset_aboslute_pos_accumulator();
 
-    for(uint16_t i=0; i<MAX_STROKE_STEPS; i++)
+    for(uint16_t i=0; i<STP_MAX_STROKE_STEPS; i++)
     {
         stroke_buffer[i].duration0=1;
         stroke_buffer[i].duration1=1;
@@ -186,6 +177,29 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     ESP_ERROR_CHECK(tmc_driver->configure());
 }
 
+
+void stepper_t::pick_up()
+{
+    if(state!=stepper_state_t::PARKED) return;//reject if not at parked position
+    this->state=stepper_state_t::POSITIONING;
+
+    stepper->reset_aboslute_pos_accumulator();
+
+    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+    float destination_mm=global_move_profile->get_center_mm();
+    xSemaphoreGive(global_move_profile->get_mutex());
+    move_to(destination_mm);
+}
+
+void stepper_t::put_down()
+{
+    if(state!=stepper_state_t::IDLE) return;//reject if not at IDLE position
+    this->state=stepper_state_t::PARKING;
+
+    float destination_mm=TABLE_SCREW_MM;
+    move_to(destination_mm);
+}
+
 void stepper_t::start_oscillations()
 {
     if(state!=stepper_state_t::IDLE) return;
@@ -202,33 +216,6 @@ void stepper_t::stop_oscillations()
     move_profile->set_stop_cond(true);
     xSemaphoreGive(move_profile->get_mutex());
 }
-
-
-void stepper_t::apply_stroke_correction()
-{
-    
-    uint16_t enctck;
-    if(as56_get_raw_angle(enc_dev, &enctck)!=ESP_OK) return;
-    #if DEBUG_GATHER_ENC_DATA
-    xQueueSend(log_queue, &enctck, 0);
-    #endif
-
-    int32_t encoder_delta=(int32_t)enctck;
-
-    if(encoder_delta>2048) encoder_delta-=4096;
-    else if(encoder_delta<-2048) encoder_delta+=4096;
-    if(encoder_delta<0) encoder_delta=-encoder_delta;
-
-
-
-    stroke_t prev_stroke=move_profile->get_prev_active_stroke();
-    int32_t expected_enctck=(int32_t)(prev_stroke.steps_num*STP_ENCTCK_PER_USTEP);
-    int32_t error=expected_enctck-encoder_delta;
-
-    if(error>STP_CORR_HIST_ENCTCK) move_profile->set_stroke_correction(STP_CORR_USTEPS);
-    else if(error<(-STP_CORR_HIST_ENCTCK)) move_profile->set_stroke_correction(-STP_CORR_USTEPS);
-}
-
 
 void stepper_t::continue_osc()
 {
@@ -263,38 +250,83 @@ void stepper_t::continue_osc()
 
     ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
 }    
-
-// void stepper_t::move(float distance, direction_t direction, uint16_t step_time_us)
-// {
-//     if(state==stepper_state_t::IDLE || state==stepper_state_t::PARKED) return; //reject commands
-
-//     uint32_t total_steps=distance_to_uSteps(distance);
-
-//     if(step_time_us<2) step_time_us=2;//minimum possible step duration
-//     single_step.duration0=step_time_us/2;
-//     single_step.duration1=step_time_us-single_step.duration0;
-
-//     rmt_transmit_config_t rmt_tx_cfg={};
-//     rmt_tx_cfg.loop_count=total_steps;
-
-//     set_direction(direction);
-
-//     ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
-// }
-
-void stepper_t::move(float distance, direction_t direction, uint32_t total_time_us)
+    
+void stepper_t::apply_stroke_correction()
 {
-    if(state==stepper_state_t::IDLE || state==stepper_state_t::PARKED) return; //reject commands
+    
+    uint16_t enctck;
+    if(as56_get_raw_angle(enc_dev, &enctck)!=ESP_OK) return;
+    #if DEBUG_GATHER_ENC_DATA
+    xQueueSend(log_queue, &enctck, 0);
+    #endif
 
-    execute_move(distance_to_uSteps(distance), direction, total_time_us);
+    int32_t encoder_delta=(int32_t)enctck;
+
+    if(encoder_delta>2048) encoder_delta-=4096;
+    else if(encoder_delta<-2048) encoder_delta+=4096;
+    if(encoder_delta<0) encoder_delta=-encoder_delta;
+
+
+
+    stroke_t prev_stroke=move_profile->get_prev_active_stroke();
+    int32_t expected_enctck=(int32_t)(prev_stroke.steps_num*STP_ENCTCK_PER_USTEP);
+    int32_t error=expected_enctck-encoder_delta;
+
+    if(error>STP_CORR_HIST_ENCTCK) move_profile->set_stroke_correction(STP_CORR_USTEPS);
+    else if(error<(-STP_CORR_HIST_ENCTCK)) move_profile->set_stroke_correction(-STP_CORR_USTEPS);
 }
 
+esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
+{
+    //state validation in higher level
+    if(speed_mmpsec<0.0f || destination_mm<0.0f || destination_mm>(TABLE_SCREW_MM)) return ESP_ERR_INVALID_ARG;
+    this->update_absolute_position_enctck();
+    float distance=destination_mm-this->get_current_pos_mm();
+
+    if(distance_to_uSteps(distance)==0)//already there
+    {
+        state=(state==stepper_state_t::PARKING) ? stepper_state_t::PARKED : stepper_state_t::IDLE;
+        return ESP_OK;
+    }
+
+    direction_t dir;
+    if(distance<0.0f)
+    {
+        dir=direction_t::DIR_BACKWARD;
+        distance*=(-1);
+    }
+    else dir=direction_t::DIR_FORWARD;
+
+    uint32_t total_time_us=(uint32_t)(distance/speed_mmpsec*1000000.0f);
+    
+    moveto_corr_retry_cntr=0;
+    moveto_corr_dest_enctck=(int32_t)(destination_mm*STP_ENCTCK_PER_MM);
+
+    moveto_corr_last_step_time=2;
+
+    return move(distance, dir, total_time_us, &moveto_corr_last_step_time);
+}
+
+bool stepper_t::correct_move_to()
+{
+    stepper->update_absolute_position_enctck();
+    printf("corr x=%0.2fmm\n", get_current_pos_mm());
+    return true;
+}
+
+//low level relative move function
+esp_err_t stepper_t::move(float distance, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time)
+{
+    if(state==stepper_state_t::IDLE || state==stepper_state_t::PARKED) return ESP_ERR_INVALID_STATE; //reject commands
+    return execute_move(distance_to_uSteps(distance), direction, total_time_us, last_step_time);
+}
 
 //ramp-up from 2*tcoast to tcoast in 25% of the steps, coast for 50% and decelerate for further 25%
-void stepper_t::execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us)
+//low-level (private)
+esp_err_t stepper_t::execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time)
 {
     //command rejection in higher level
-    if(steps>MAX_STROKE_STEPS || steps==0 || total_time_us==0) return;
+    if(steps>STP_MAX_STROKE_STEPS || steps==0 || total_time_us==0) return ESP_ERR_INVALID_ARG;
     set_direction(direction);
 
     uint32_t ramp_steps=steps/4;
@@ -325,39 +357,10 @@ void stepper_t::execute_move(uint32_t steps, direction_t direction, uint32_t tot
         stroke_buffer[i].duration0=step_time/2;
         stroke_buffer[i].duration1=step_time-stroke_buffer[i].duration0;
     }
+    if(last_step_time!=nullptr) *last_step_time=step_time;
 
     rmt_transmit_config_t rmt_tx_cfg={};
-    ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, stroke_buffer, steps*sizeof(rmt_symbol_word_t), &rmt_tx_cfg));
-}
-    
-
-
-
-void stepper_t::pick_up()
-{
-    if(state!=stepper_state_t::PARKED) return;//reject if not at parked position
-    this->state=stepper_state_t::PICKING_UP;
-
-    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
-    float destination_mm=global_move_profile->get_center_mm();
-    xSemaphoreGive(global_move_profile->get_mutex());
-
-    move_to(destination_mm);
-}
-
-void stepper_t::put_down()
-{
-    if(state!=stepper_state_t::IDLE) return;//reject if not at parked position
-    this->state=stepper_state_t::PUTTING_BACK;
-
-}
-
-void stepper_t::move_to(float destination_mm)
-{
-    float distance=destination_mm-0;
-
-    if(distance<0.0f)   move((-1)*distance, direction_t::DIR_BACKWARD, STP_MOVE_TO_STEP_TIME_US);
-    else                move(distance, direction_t::DIR_FORWARD, STP_MOVE_TO_STEP_TIME_US);
+    return rmt_transmit(rmt_tx, copy_encoder, stroke_buffer, steps*sizeof(rmt_symbol_word_t), &rmt_tx_cfg);
 }
 
 float stepper_t::enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc)
@@ -384,11 +387,19 @@ void stepper_t::set_direction(direction_t direction)
     esp_rom_delay_us(1);//safety
 }
 
+//trigger ONLY while parked
+void stepper_t::reset_aboslute_pos_accumulator()
+{
+    as56_get_raw_angle(enc, &last_raw_enctck);
+    absolute_enctck=TABLE_SCREW_MM*STP_ENCTCK_PER_MM;//replace with homing
+    update_absolute_position_enctck();
+}
 
-void stepper_t::update_absolute_position_enctck()
+esp_err_t stepper_t::update_absolute_position_enctck()
 {
     uint16_t current_raw;
-    if(as56_get_raw_angle(enc, &current_raw)!=ESP_OK) return;
+    esp_err_t err=as56_get_raw_angle(enc, &current_raw);
+    if(err!=ESP_OK) return err;
 
     int32_t delta=(int32_t)current_raw-(int32_t)last_raw_enctck;
 
@@ -398,5 +409,6 @@ void stepper_t::update_absolute_position_enctck()
 
     absolute_enctck-=delta;
     last_raw_enctck=current_raw;
+    return ESP_OK;
 }
 

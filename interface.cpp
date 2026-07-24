@@ -2,7 +2,7 @@
 button_t sw_p={}, sw_o={}, sw_n={};
 void sw_cb(button_t *btn, button_state_t state);
 
-uint8_t option_id=0;
+uint8_t option_id=1;
 
 void task_interface(void *args)
 {
@@ -75,23 +75,17 @@ void toggle_osc()
 {
     xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
     stepper_state_t state=stepper->get_state();
-    bool safe=stepper->get_safe_to_osc();
     xSemaphoreGive(stepper->get_mutex());
     
     if(state==stepper_state_t::IDLE)
     {
-        if(safe) 
-        {
-            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
-
-            xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
-            printf("Oscilations started with f=%0.2f Hz, A=%0.2f mm centered at %0.2f mm\n", 
-                    global_move_profile->get_frequency_hz(),
-                    global_move_profile->get_amplitude_mm(),
-                    global_move_profile->get_center_mm());
-            xSemaphoreGive(global_move_profile->get_mutex());
-        }
-        else printf("Unsafe status - move from start\n");
+        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_START_OSC, eSetValueWithoutOverwrite);
+        xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+        printf("Oscilations started with f=%0.2f Hz, A=%0.2f mm centered at %0.2f mm\n", 
+                global_move_profile->get_frequency_hz(),
+                global_move_profile->get_amplitude_mm(),
+                global_move_profile->get_center_mm());
+        xSemaphoreGive(global_move_profile->get_mutex());
     }
     else 
     {
@@ -107,15 +101,19 @@ void toggle_osc()
 void toggle_pickup()
 {
     xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
-    if(stepper->get_safe_to_osc())
+    stepper_state_t state=stepper->get_state();
+    if(state==stepper_state_t::IDLE)
     {
-        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_MOVE_TO_START, eSetValueWithoutOverwrite);
+        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_PUT_DOWN, eSetValueWithoutOverwrite);
         printf("Putting back the table\n");
     }
     else
     {
-        xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_MOVE_TO_OSC, eSetValueWithoutOverwrite);
-        printf("Picking up the table\n");
+        if(state==stepper_state_t::PARKED)
+        {
+            xTaskNotifyIndexed(task_STEP_handle, 0, STP_NTCODE_PICK_UP, eSetValueWithoutOverwrite);
+            printf("Picking up the table\n");
+        }
     }
     xSemaphoreGive(stepper->get_mutex());
 }

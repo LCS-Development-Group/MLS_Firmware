@@ -195,8 +195,8 @@ void stepper_init();
 #define STP_NTCODE_START_OSC        0
 #define STP_NTCODE_STOP_OSC         1
 #define STP_NTCODE_ESTOP            2
-#define STP_NTCODE_MOVE_TO_OSC      3
-#define STP_NTCODE_MOVE_TO_START    4
+#define STP_NTCODE_PICK_UP          3
+#define STP_NTCODE_PUT_DOWN         4
 #define STP_NTCODE_ENABLE           5
 #define STP_NTCODE_DISABLE          6
 #define STP_NTCODE_DEBUG            7
@@ -209,11 +209,10 @@ extern rmt_copy_encoder_config_t copy_encoder_config;
 
 extern rmt_symbol_word_t single_step;
 enum stepper_state_t {
-    IDLE,
-    MOVE_TO_CENTER, 
+    IDLE, 
     OSCILATING, 
-    PUTTING_BACK,
-    PICKING_UP,
+    POSITIONING,
+    PARKING,
     PARKED};
 
 #define STP_ENCTCK_PER_MM       86.921f
@@ -225,21 +224,28 @@ enum stepper_state_t {
 #define STP_CORR_USTEPS         5
 #define STP_CORR_MAX_USTEPS     50
 
-#define MAX_STROKE_STEPS    2000 //arbitrary
+#define STP_MAX_STROKE_STEPS                2000 //arbitrary
+#define STP_MOVETO_CORR_MAX_RETRY           3
+#define STP_MOVETO_CORR_POS_TOLERNACE_MM    0.05f
+#define STP_MOVETO_DEF_SPEED_MMPSEC         5.0f
 class stepper_t
 {
     SemaphoreHandle_t mutex;
     stepper_state_t state;
     tmc22_t *tmc_driver;
     bool enabled;
-    bool safe_to_osc;//with the use of more states - this might be redundant
     movement_profile_t *move_profile;
     i2c_dev_t* enc;
 
     int32_t absolute_enctck;
     uint16_t last_raw_enctck;
 
-    rmt_symbol_word_t stroke_buffer[MAX_STROKE_STEPS]; //holds the acceleration ramp
+    //move_to correction vars
+    int32_t moveto_corr_dest_enctck;
+    uint8_t moveto_corr_retry_cntr;
+    uint16_t moveto_corr_last_step_time;
+
+    rmt_symbol_word_t stroke_buffer[STP_MAX_STROKE_STEPS]; //holds the acceleration ramp
 public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
     
@@ -251,24 +257,22 @@ public:
     void continue_osc();
 
     //high level commands
-    void move(float distance, direction_t direction, uint32_t total_time_us);
-    void move_to(float destination_mm);
+    esp_err_t move(float distance, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
+    esp_err_t move_to(float destination_mm, float speed_mmpsec=STP_MOVETO_DEF_SPEED_MMPSEC);
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
-    void set_safe_to_osc(bool safe){safe_to_osc=safe;}
     void set_idle_state() {state=IDLE;}
     void set_state(stepper_state_t _state) {state=_state;}
-    
+    bool correct_move_to();
 
     //gettery
     bool get_enabled() const {return enabled;}
-    bool get_safe_to_osc() const {return safe_to_osc;}
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}
 
+    void reset_aboslute_pos_accumulator();
 
-
-    void update_absolute_position_enctck();
+    esp_err_t update_absolute_position_enctck();
     float get_current_pos_mm() const {return (float)absolute_enctck*STP_MM_PER_ENCTCK;}
     int32_t get_absolute_enctck() const {return absolute_enctck;}
     uint16_t get_last_raw_enctck() const {return last_raw_enctck;}
@@ -277,7 +281,7 @@ private:
     float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);
     void apply_stroke_correction();
 
-    void execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us);
+    esp_err_t execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
 };
 extern stepper_t *stepper;
 

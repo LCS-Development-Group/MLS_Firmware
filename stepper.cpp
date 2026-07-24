@@ -1,4 +1,5 @@
 #include "header.h"
+#include <math.h>
 
 //RMT finish cb
 extern "C" bool IRAM_ATTR rmt_tx_done_cb(rmt_channel_handle_t tx_chan, const rmt_tx_done_event_data_t *edata, void *user_ctx)
@@ -165,6 +166,12 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
         stroke_buffer[i].level0=1;
         stroke_buffer[i].level1=0;
     }
+    stroke_steady={
+        .duration0=1,
+        .level0=1,
+        .duration1=1,
+        .level1=0,
+    };
 
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("STEP", "Mutex creation error");
@@ -289,13 +296,8 @@ esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
         return ESP_OK;
     }
 
-    direction_t dir;
-    if(distance<0.0f)
-    {
-        dir=direction_t::DIR_BACKWARD;
-        distance*=(-1);
-    }
-    else dir=direction_t::DIR_FORWARD;
+    direction_t dir=(distance>0.0f) ? direction_t::DIR_FORWARD : direction_t::DIR_BACKWARD;
+    distance=fabsf(distance);
 
     uint32_t total_time_us=(uint32_t)(distance/speed_mmpsec*1000000.0f);
     
@@ -309,9 +311,35 @@ esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
 
 bool stepper_t::correct_move_to()
 {
-    stepper->update_absolute_position_enctck();
+    //reached number of retries limit
+    if(moveto_corr_retry_cntr>=STP_MOVETO_CORR_MAX_RETRY) return true; 
+
+    if(this->update_absolute_position_enctck()!=ESP_OK) return true; //bus fail, stop correction
     printf("corr x=%0.2fmm\n", get_current_pos_mm());
-    return true;
+
+    int32_t error_enctk=moveto_corr_dest_enctck-absolute_enctck;
+    float abs_error_mm=fabsf(float(error_enctk)*STP_MM_PER_ENCTCK);
+
+    //satifactory position reached
+    if(abs_error_mm<=STP_MOVETO_CORR_POS_TOLERNACE_MM) return true; 
+    
+    //correction
+    moveto_corr_retry_cntr++;
+    direction_t dir=(error_enctk>0)? direction_t::DIR_FORWARD :direction_t::DIR_BACKWARD;
+    set_direction(dir);
+       
+    rmt_transmit_config_t rmt_tx_cfg={};
+    uint32_t corr_steps=distance_to_uSteps(abs_error_mm);
+    if(corr_steps==0) return true; //sub-1 ustep protection
+    rmt_tx_cfg.loop_count=corr_steps;
+
+    uint16_t step_time=(moveto_corr_last_step_time<50) ? 200 : moveto_corr_last_step_time;//floor step_time at 200 us
+    
+    stroke_steady.duration0=step_time/2;
+    stroke_steady.duration1=step_time-stroke_steady.duration0;
+
+    return (rmt_transmit(rmt_tx, copy_encoder, &stroke_steady, sizeof(stroke_steady), &rmt_tx_cfg)!=ESP_OK);
+    //True - fail, stop correction, False - continue correction/one more check
 }
 
 //low level relative move function

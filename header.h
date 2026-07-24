@@ -246,6 +246,7 @@ class stepper_t
     uint16_t moveto_corr_last_step_time;
 
     rmt_symbol_word_t stroke_buffer[STP_MAX_STROKE_STEPS]; //holds the acceleration ramp
+    rmt_symbol_word_t stroke_steady;
 public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
     

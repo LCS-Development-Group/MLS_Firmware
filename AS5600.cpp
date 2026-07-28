@@ -66,7 +66,6 @@ esp_err_t as56_init_dev(i2c_dev_t *dev, uint8_t addr, i2c_port_t port, gpio_num_
 
     //check presence
     err=i2c_dev_check_present(dev);
-    if(err!=ESP_OK) return err;
     return err;
 }
 

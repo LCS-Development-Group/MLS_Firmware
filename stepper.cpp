@@ -14,14 +14,6 @@ rmt_tx_channel_config_t rmt_cfg={};
 rmt_encoder_handle_t copy_encoder=NULL;
 rmt_copy_encoder_config_t copy_encoder_config={};
 
-//one step template
-rmt_symbol_word_t single_step={
-    .duration0=1,
-    .level0=1,
-    .duration1=1,
-    .level1=0,
-};
-
 stepper_t *stepper;
 
 void task_stepper(void *args)
@@ -100,7 +92,7 @@ void task_stepper(void *args)
             
         case STP_NTCODE_ENABLE:
             stepper->set_enabled(true);
-            stepper->reset_aboslute_pos_accumulator();
+            stepper->reset_absolute_pos_accumulator();
             break;
             
         case STP_NTCODE_DISABLE:
@@ -171,7 +163,7 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
 {
     state=stepper_state_t::PARKED;
     
-    reset_aboslute_pos_accumulator();
+    reset_absolute_pos_accumulator();
 
     for(uint16_t i=0; i<STP_MAX_STROKE_STEPS; i++)
     {
@@ -205,7 +197,7 @@ void stepper_t::pick_up()
     if(state!=stepper_state_t::PARKED) return;//reject if not at parked position
     this->state=stepper_state_t::POSITIONING;
 
-    stepper->reset_aboslute_pos_accumulator();
+    this->reset_absolute_pos_accumulator();
 
     xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
     float destination_mm=global_move_profile->get_center_mm();
@@ -400,13 +392,12 @@ uint8_t stepper_t::correct_move_to()
     if(moveto_corr_retry_cntr>=STP_MOVETO_CORR_MAX_RETRY) return 0; 
 
     if(this->update_absolute_position_enctck()!=ESP_OK) return 2; //bus fail, stop correction
-    //printf("corr x=%0.2fmm\n", get_current_pos_mm());
 
     int32_t error_enctk=moveto_corr_dest_enctck-absolute_enctck;
     float abs_error_mm=fabsf(float(error_enctk)*STP_MM_PER_ENCTCK);
 
     //satifactory position reached
-    if(abs_error_mm<=STP_MOVETO_CORR_POS_TOLERNACE_MM) return 1; 
+    if(abs_error_mm<=STP_MOVETO_CORR_POS_TOLERANACE_MM) return 1; 
     
     //correction
     moveto_corr_retry_cntr++;
@@ -477,15 +468,6 @@ esp_err_t stepper_t::execute_move(uint32_t steps, direction_t direction, uint32_
     return rmt_transmit(rmt_tx, copy_encoder, stroke_buffer, steps*sizeof(rmt_symbol_word_t), &rmt_tx_cfg);
 }
 
-float stepper_t::enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc)
-{
-    int32_t delta_enc=(int32_t)stop_enc-(int32_t)start_enc;
-    if(delta_enc>2048) delta_enc-=4096;
-    else if(delta_enc<-2048) delta_enc+=4096;
-    float distance_mm=((float)delta_enc/4096.0f*PINION_CIRC);
-    return distance_mm;
-}
-
 void stepper_t::set_enabled(bool _enabled)
 {
     enabled=_enabled;
@@ -502,7 +484,7 @@ void stepper_t::set_direction(direction_t direction)
 }
 
 //trigger ONLY while parked
-void stepper_t::reset_aboslute_pos_accumulator()
+void stepper_t::reset_absolute_pos_accumulator()
 {
     as56_get_raw_angle(enc, &last_raw_enctck);
     absolute_enctck=TABLE_SCREW_MM*STP_ENCTCK_PER_MM;//replace with homing

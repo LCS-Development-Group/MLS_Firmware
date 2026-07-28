@@ -20,6 +20,9 @@
     }while(0)                                   
 
 extern QueueHandle_t log_queue;
+extern TaskHandle_t task_STEP_handle;
+extern TaskHandle_t task_INT_handle;
+extern TaskHandle_t task_LOG_handle;
 
 #define DEBUG_GATHER_ENC_DATA   true
 #define DEBUG_MOV_OVERRIDE_MSG  true
@@ -28,7 +31,6 @@ extern QueueHandle_t log_queue;
 /*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5
 #define DIR_GPIO    GPIO_NUM_4
-#define MS1_GPIO    GPIO_NUM_15
 
 #define TMC_RX_GPIO     GPIO_NUM_6
 #define TMC_TX_GPIO     GPIO_NUM_7
@@ -120,7 +122,6 @@ public:
 #define USTEPS_PER_MM       4.244f*USTEP_MULT
 
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
-enum update_type_t{UPD_SWAP, UPD_CENTER, UPD_NONE};
 struct stroke_t
 {
     direction_t direction;
@@ -191,7 +192,6 @@ extern movement_profile_t *global_move_profile;
 uint32_t distance_to_uSteps(float distance_mm);
 uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
 
-extern TaskHandle_t task_STEP_handle;
 void task_stepper(void *args);
 void stepper_init();
 
@@ -221,13 +221,8 @@ enum stepper_state_t {
 
 #define STP_ENCTCK_PER_MM       86.921f
 #define STP_MM_PER_ENCTCK       0.0115f
-#define STP_ENCTCK_PER_ROT      4096.0f
 #define STP_ENCTCK_PER_USTEP    (20.48f/USTEP_MULT) //for 16ustep this is 1.28f
-#define STP_MAX_STROKE_STEPS    3200 //arbitrary
-
-#define STP_CORR_HIST_ENCTCK    5
-#define STP_CORR_USTEPS         5
-#define STP_CORR_MAX_USTEPS     50
+#define STP_MAX_STROKE_STEPS    3200 //arbitrary - at 16 ustep_mult this is a full rotation (47.123 mm of translation)
 
 #define STP_OSC_CORRSTA_MAX_STEPS       50
 #define STP_OSC_CORRSTA_THR_STEPS       5
@@ -235,7 +230,7 @@ enum stepper_state_t {
 #define STP_OSC_CORRSTA_CRMNT_STEPS     5
 
 #define STP_MOVETO_CORR_MAX_RETRY           3
-#define STP_MOVETO_CORR_POS_TOLERNACE_MM    0.05f
+#define STP_MOVETO_CORR_POS_TOLERANACE_MM   0.05f
 #define STP_MOVETO_DEF_SPEED_MMPSEC         5.0f
 #define STP_MOVETO_CORR_RETVAL_CONTINUE     3
 class stepper_t
@@ -268,7 +263,7 @@ public:
     void stop_oscillations();
     void continue_osc();
 
-    //high level commands
+    //mid level commands
     esp_err_t move(float distance, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
     esp_err_t move_to(float destination_mm, float speed_mmpsec=STP_MOVETO_DEF_SPEED_MMPSEC);
     void set_enabled(bool enabled);
@@ -277,12 +272,12 @@ public:
     void set_state(stepper_state_t _state) {state=_state;}
     uint8_t correct_move_to();
 
-    //gettery
+    //getters
     bool get_enabled() const {return enabled;}
     SemaphoreHandle_t get_mutex() const {return mutex;}
     stepper_state_t get_state() const {return state;}
 
-    void reset_aboslute_pos_accumulator();
+    void reset_absolute_pos_accumulator();
 
     esp_err_t update_absolute_position_enctck();
     float get_current_pos_mm() const {return (float)absolute_enctck*STP_MM_PER_ENCTCK;}
@@ -290,8 +285,6 @@ public:
     uint16_t get_last_raw_enctck() const {return last_raw_enctck;}
 
 private:
-    float enc_pos_to_distance(uint16_t start_enc, uint16_t stop_enc);//?
-
     esp_err_t execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
 };
 extern stepper_t *stepper;
@@ -357,5 +350,4 @@ esp_err_t as56_get_raw_angle(i2c_dev_t *dev, uint16_t* raw_angle_ticks);
 
 esp_err_t encoder_init();
 extern i2c_dev_t *enc_dev;
-extern as56_SF_t enc_sf;
 

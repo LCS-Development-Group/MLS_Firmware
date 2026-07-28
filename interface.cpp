@@ -144,7 +144,7 @@ const menu_entry_t menu[]=
 {
     {"Toggle driver",       nullptr,   toggle_driver,  nullptr,   nullptr},
     {"Pick up/put back",    nullptr,   toggle_pickup,  nullptr,   nullptr},
-    {"Toggle oscilations",  nullptr,   toggle_osc,     nullptr,   nullptr},
+    {"Toggle oscillations",  nullptr,   toggle_osc,     nullptr,   nullptr},
     {"Change frequency",    
         [](){if(generic_crement(true, "frequency", &movement_profile_t::crement_frequency_hz))
                 generic_print("f=%.2f Hz\n", &movement_profile_t::get_frequency_hz);},       

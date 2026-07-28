@@ -8,21 +8,21 @@ lower_limit_mm(_lower_limit), upper_limit_mm(_upper_limit)
 {
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("MProfile", "mutex creation error");
-    
-    this->adjust_default_settings();
 
     reset_stroke_idx();
     stop_cond=false;
 
-    cycle[0][0].direction=DIR_FORWARD;
-    cycle[0][1].direction=DIR_BACKWARD;
+    cycle[0].direction=DIR_FORWARD;
+    cycle[1].direction=DIR_BACKWARD;
 
-    cycle[1][0].direction=DIR_FORWARD;
-    cycle[1][1].direction=DIR_BACKWARD;
 
-    which_active=0;
-    recalculate_cycle(which_active);
-    scheduled_switch=false;
+    this->adjust_default_settings();
+    change_flags=
+        (1<<STP_CHNGEFLG_FREQ)|
+        (1<<STP_CHNGEFLG_AMPL)|
+        (1<<STP_CHNGEFLG_CENT);
+
+    recalculate_cycle();
 }
 
 void movement_profile_t::adjust_default_settings()
@@ -33,14 +33,14 @@ void movement_profile_t::adjust_default_settings()
     /*amplitdude is adjusted based on limits and center*/
     if(center_mm<lower_limit_mm)
     {
-        center_mm=lower_limit_mm+2;
+        center_mm=lower_limit_mm+2.0f;
         #if DEBUG_MOV_OVERRIDE_MSG
         ESP_LOGW("MOV", "center override: %0.2f", center_mm);
         #endif
     }
     else if(center_mm>get_abs_upper_limit_mm())
     {
-        center_mm=lower_limit_mm-2;
+        center_mm=get_abs_upper_limit_mm()-2.0f;
         #if DEBUG_MOV_OVERRIDE_MSG
         ESP_LOGW("MOV", "center override: %0.2f", center_mm);
         #endif
@@ -72,8 +72,7 @@ bool movement_profile_t::crement_frequency_hz(bool incr)
         else
         {
             frequency_hz+=STP_OSC_FREQ_CREMENT_HZ;
-            freq_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_FREQ);
             return true;
         }
     }
@@ -83,8 +82,7 @@ bool movement_profile_t::crement_frequency_hz(bool incr)
         else
         {
             frequency_hz-=STP_OSC_FREQ_CREMENT_HZ;
-            freq_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_FREQ);
             return true;
         }
     }
@@ -101,8 +99,7 @@ bool movement_profile_t::crement_amplitude_mm(bool incr)
         else
         {
             amplitude_mm+=STP_OSC_AMPL_CREMENT_MM;
-            ampcenter_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_AMPL);
             return true;
         }
     }
@@ -112,8 +109,7 @@ bool movement_profile_t::crement_amplitude_mm(bool incr)
         else
         {
             amplitude_mm-=STP_OSC_AMPL_CREMENT_MM;
-            ampcenter_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_AMPL);
             return true;
         }
     }
@@ -127,8 +123,7 @@ bool movement_profile_t::crement_center_mm(bool incr)
         else
         {
             center_mm+=STP_OSC_CNTR_CREMENT_MM;
-            ampcenter_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_CENT);
             return true;
         }
     }
@@ -138,8 +133,7 @@ bool movement_profile_t::crement_center_mm(bool incr)
         else
         {
             center_mm-=STP_OSC_CNTR_CREMENT_MM;
-            ampcenter_change_flag=true;
-            recalculate_cycle(!which_active);
+            change_flags|=(1<<STP_CHNGEFLG_CENT);
             return true;
         }
     }
@@ -190,38 +184,37 @@ bool movement_profile_t::crement_upper_limit_mm(bool incr)
     }
 }
 
-void movement_profile_t::recalculate_cycle(bool _which)
+void movement_profile_t::recalculate_cycle()
 {
-    if(freq_change_flag)
+    if(change_flags&(1<<STP_CHNGEFLG_FREQ))
     {
-        cycle[_which][0].total_time_us=(500000.0f/frequency_hz);
-        cycle[_which][1].total_time_us=cycle[_which][0].total_time_us;
+        cycle[0].total_time_us=(500000.0f/frequency_hz);
+        cycle[1].total_time_us=cycle[0].total_time_us;
 
-        freq_change_flag=false;
-        scheduled_switch=true;
+        cycle[0].errors_sign_num=0;
+        cycle[1].errors_sign_num=0;
+
+        change_flags&=~(1<<STP_CHNGEFLG_FREQ);
     }
 
-    if(ampcenter_change_flag)
+    if(change_flags&(1<<STP_CHNGEFLG_AMPL))
     {
-        cycle[_which][0].steps_corr_static=0;//do i want to reset it?
-        cycle[_which][0].errors_sign_num=0;
-        cycle[_which][0].abs_peak_enctck=(int32_t)((center_mm+(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
+        cycle[0].abs_peak_enctck=(int32_t)((center_mm+(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
+        cycle[1].abs_peak_enctck=(int32_t)((center_mm-(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
+        cycle[0].steps_corr_static=0;
+        cycle[1].steps_corr_static=0;
 
-        cycle[_which][1].steps_corr_static=cycle[_which][0].steps_corr_static;
-        cycle[_which][1].errors_sign_num=cycle[_which][0].errors_sign_num;
-        cycle[_which][1].abs_peak_enctck=(int32_t)((center_mm-(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
-
-        ampcenter_change_flag=false;
-        scheduled_switch=true;
+        change_flags&=~(1<<STP_CHNGEFLG_AMPL);
     }
-}
 
-void movement_profile_t::switch_stroke_buffers()
-{
-    if(scheduled_switch)
+    if(change_flags&(1<<STP_CHNGEFLG_CENT))
     {
-        which_active=!which_active;
-        scheduled_switch=false;
+        cycle[0].abs_peak_enctck=(int32_t)((center_mm+(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
+        cycle[1].abs_peak_enctck=(int32_t)((center_mm-(amplitude_mm/2.0f))*STP_ENCTCK_PER_MM);
+        cycle[0].steps_corr_static=0;
+        cycle[1].steps_corr_static=0;
+
+        change_flags&=~(1<<STP_CHNGEFLG_CENT);
     }
 }
 
@@ -243,15 +236,3 @@ uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period
     if(step_time_us<2) step_time_us=2;
     return step_time_us;
 }
-
-// void movement_profile_t::set_stroke_correction(int32_t correction)
-// {
-//     uint8_t prev=cycle_idx-1;
-//     if(prev==255) prev=2;
-
-//     cycle[active_cycle][prev].correcting_steps+=correction;
-//     if(cycle[active_cycle][prev].correcting_steps>STP_CORR_MAX_USTEPS)
-//         cycle[active_cycle][prev].correcting_steps=STP_CORR_MAX_USTEPS;
-//     else if(cycle[active_cycle][prev].correcting_steps<-STP_CORR_MAX_USTEPS)
-//         cycle[active_cycle][prev].correcting_steps=-STP_CORR_MAX_USTEPS;
-// }

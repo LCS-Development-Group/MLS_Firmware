@@ -175,7 +175,6 @@ uint32_t tmc22_t::calc_ustep_config(uint16_t ustep)
     uint32_t mask;
     switch(ustep)
     {
-        /*0x-MS1-MS2-MS3*/
         case 1:     mask=0x8U; break;
         case 2:     mask=0x7U; break;
         case 4:     mask=0x6U; break;

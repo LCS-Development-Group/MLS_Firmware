@@ -191,6 +191,7 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     if(mutex==NULL) CRIT_ERROR("STEP", "Mutex creation error");
 
     set_enabled(false);
+    skip_stroke_eval=false;
 
     tmc_driver=new tmc22_t(TMC_ADDR, TMC_PORT, TMC_RX_GPIO, TMC_TX_GPIO);
     if(tmc_driver==nullptr) CRIT_ERROR("TMC", "instance creation error");
@@ -227,8 +228,13 @@ void stepper_t::start_oscillations()
     state=stepper_state_t::OSC_START;
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-    stroke_t *first_full_stroke=move_profile->get_active_stroke(1);
-    //this should be already recalculated
+
+    if(move_profile->get_change_flags()!=0x00) move_profile->recalculate_cycle();
+    stroke_t *first_full_stroke=move_profile->get_stroke(1);
+
+    move_profile->set_stroke_idx(1);
+    skip_stroke_eval=true;
+
     xSemaphoreGive(move_profile->get_mutex());
 
     if(move_to((float)(first_full_stroke->abs_peak_enctck)*STP_MM_PER_ENCTCK)!=ESP_OK) state=stepper_state_t::IDLE;
@@ -267,56 +273,83 @@ void stepper_t::continue_osc()
             move_to(center);
             return;
         }
-
-        if(move_profile->get_scheduled_switch())
-            move_profile->switch_stroke_buffers();
     }
 
-    stroke_t *prev_stroke=move_profile->get_current_active_stroke();//this is before incr_stroke
-    xSemaphoreGive(move_profile->get_mutex());
+    //check for updates
+    uint8_t change_flags=move_profile->get_change_flags();
+    if(change_flags!=0x00)//anything
+    {
+        move_profile->recalculate_cycle();
+        skip_stroke_eval=true;
 
-    //dynamic correction
-    int32_t error_enctck=prev_stroke->abs_peak_enctck-absolute_enctck;
-    int32_t error_steps=(int32_t)((float)error_enctck/STP_ENCTCK_PER_USTEP);
+        if((change_flags&(1<<STP_CHNGEFLG_CENT))!=0x00)//center change
+        {
+            stroke_t *stroke1=move_profile->get_stroke(1);
+            float new_peak=(float)(stroke1->abs_peak_enctck)/STP_ENCTCK_PER_MM;
+            xSemaphoreGive(move_profile->get_mutex());
+            
+            state=stepper_state_t::OSC_START;
+            move_profile->set_stroke_idx(1);
+            move_to(new_peak);
+            return;
+        }
+    }
     
-    //positive error means falling short
-    if(prev_stroke->direction==direction_t::DIR_FORWARD) error_steps=-error_steps;
-
-    //error counter
-    if(error_steps>STP_OSC_CORRSTA_THR_STEPS)
-        prev_stroke->errors_sign_num++;//undershoot
-    else if(error_steps<-STP_OSC_CORRSTA_THR_STEPS)
-        prev_stroke->errors_sign_num--;
-    else prev_stroke->errors_sign_num=0;
-
-    //apply static correction
-    if(prev_stroke->errors_sign_num>=STP_OSC_CORRSTA_THR_PERIODS)
-    {//consistent undeshoot
-        prev_stroke->errors_sign_num=0;
-        prev_stroke->steps_corr_static+=STP_OSC_CORRSTA_CRMNT_STEPS;
-
-        if(prev_stroke->steps_corr_static>STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
-            prev_stroke->steps_corr_static=STP_OSC_CORRSTA_MAX_STEPS;
-
-    }else if(prev_stroke->errors_sign_num<=-STP_OSC_CORRSTA_THR_PERIODS)
-    {//consistent overshoot
-        prev_stroke->errors_sign_num=0;
-        prev_stroke->steps_corr_static-=STP_OSC_CORRSTA_CRMNT_STEPS;
-
-        if(prev_stroke->steps_corr_static<-STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
-            prev_stroke->steps_corr_static=-STP_OSC_CORRSTA_MAX_STEPS;
+    if(skip_stroke_eval)
+    {
+        skip_stroke_eval=false;
+        xSemaphoreGive(move_profile->get_mutex());
     }
+    else
+    {
+        stroke_t *prev_stroke=move_profile->get_current_stroke();//this is before incr_stroke
+        xSemaphoreGive(move_profile->get_mutex());
+
+        //dynamic correction
+        int32_t error_enctck=prev_stroke->abs_peak_enctck-absolute_enctck;
+        int32_t error_steps=(int32_t)((float)error_enctck/STP_ENCTCK_PER_USTEP);
+        
+        //positive error means falling short
+        if(prev_stroke->direction==direction_t::DIR_FORWARD) error_steps=-error_steps;
+
+        //error counter
+        if(error_steps>STP_OSC_CORRSTA_THR_STEPS)
+            prev_stroke->errors_sign_num++;//undershoot
+        else if(error_steps<-STP_OSC_CORRSTA_THR_STEPS)
+            prev_stroke->errors_sign_num--;
+        else prev_stroke->errors_sign_num=0;
+
+        //apply static correction
+        if(prev_stroke->errors_sign_num>=STP_OSC_CORRSTA_THR_PERIODS)
+        {//consistent undeshoot
+            prev_stroke->errors_sign_num=0;
+            prev_stroke->steps_corr_static+=STP_OSC_CORRSTA_CRMNT_STEPS;
+
+            if(prev_stroke->steps_corr_static>STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
+                prev_stroke->steps_corr_static=STP_OSC_CORRSTA_MAX_STEPS;
+
+        }else if(prev_stroke->errors_sign_num<=-STP_OSC_CORRSTA_THR_PERIODS)
+        {//consistent overshoot
+            prev_stroke->errors_sign_num=0;
+            prev_stroke->steps_corr_static-=STP_OSC_CORRSTA_CRMNT_STEPS;
+
+            if(prev_stroke->steps_corr_static<-STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
+                prev_stroke->steps_corr_static=-STP_OSC_CORRSTA_MAX_STEPS;
+        }
+    }
+
+    
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     move_profile->incr_stroke_idx();
-    stroke_t *next_stroke=move_profile->get_current_active_stroke();
+    stroke_t *next_stroke=move_profile->get_current_stroke();
     xSemaphoreGive(move_profile->get_mutex());
 
     set_direction(next_stroke->direction);
 
-    error_enctck=next_stroke->abs_peak_enctck-absolute_enctck;
-    error_steps=(int32_t)(fabsf((float)error_enctck/STP_ENCTCK_PER_USTEP));
-    int32_t steps_to_target=error_steps+next_stroke->steps_corr_static;
+    int32_t diff_enctck=next_stroke->abs_peak_enctck-absolute_enctck;
+    int32_t _steps=(int32_t)(fabsf((float)(diff_enctck)/STP_ENCTCK_PER_USTEP));
+    int32_t steps_to_target=_steps+next_stroke->steps_corr_static;
 
     if(steps_to_target<1 || steps_to_target>STP_MAX_STROKE_STEPS) 
     {
@@ -329,65 +362,6 @@ void stepper_t::continue_osc()
         state=stepper_state_t::IDLE;
 }    
 
-// void stepper_t::continue_osc()
-// {
-//     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-//     apply_stroke_correction();
-
-//     if(move_profile->get_cycle_idx()==0)//overflow so we check for stop_cond, buffer_switch etc.
-//     {//beggining of the cycle
-//         if(move_profile->get_stop_cond())
-//         {
-//             state=IDLE;
-//             move_profile->set_stop_cond(false);
-//             move_profile->reset_cycle_idx();
-//             xSemaphoreGive(move_profile->get_mutex());
-//             return;
-//         }
-//         if(move_profile->get_scheduled_switch())//there was a change
-//             move_profile->switch_cycles();
-//     }
-//     stroke_t next_stroke=move_profile->get_next_active_stroke();
-//     move_profile->incr_cycle_idx();
-//     xSemaphoreGive(move_profile->get_mutex());
-
-//     rmt_transmit_config_t rmt_tx_cfg={};
-
-//     int32_t corrected_steps=next_stroke.steps_num+next_stroke.correcting_steps;
-//     if(corrected_steps<1) corrected_steps=1;
-//     rmt_tx_cfg.loop_count=corrected_steps;
-//     single_step.duration0=next_stroke.step_time_us/2;
-//     single_step.duration1=next_stroke.step_time_us-single_step.duration0;
-//     set_direction(next_stroke.direction);
-
-//     ESP_ERROR_CHECK(rmt_transmit(rmt_tx, copy_encoder, &single_step, sizeof(single_step), &rmt_tx_cfg));
-// }   
-    
-// void stepper_t::apply_stroke_correction()
-// {
-    
-//     uint16_t enctck;
-//     if(as56_get_raw_angle(enc_dev, &enctck)!=ESP_OK) return;
-//     #if DEBUG_GATHER_ENC_DATA
-//     xQueueSend(log_queue, &enctck, 0);
-//     #endif
-
-//     int32_t encoder_delta=(int32_t)enctck;
-
-//     if(encoder_delta>2048) encoder_delta-=4096;
-//     else if(encoder_delta<-2048) encoder_delta+=4096;
-//     if(encoder_delta<0) encoder_delta=-encoder_delta;
-
-
-
-//     stroke_t prev_stroke=move_profile->get_prev_active_stroke();
-//     int32_t expected_enctck=(int32_t)(prev_stroke.steps_num*STP_ENCTCK_PER_USTEP);
-//     int32_t error=expected_enctck-encoder_delta;
-
-//     if(error>STP_CORR_HIST_ENCTCK) move_profile->set_stroke_correction(STP_CORR_USTEPS);
-//     else if(error<(-STP_CORR_HIST_ENCTCK)) move_profile->set_stroke_correction(-STP_CORR_USTEPS);
-// }
-
 esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
 {
     //state validation in higher level
@@ -395,11 +369,11 @@ esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
     this->update_absolute_position_enctck();
     float distance=destination_mm-this->get_current_pos_mm();
 
-    if(distance_to_uSteps(distance)==0)//already there
-    {
-        state=(state==stepper_state_t::PARKING) ? stepper_state_t::PARKED : stepper_state_t::IDLE;
-        return ESP_OK;
-    }
+    if(distance_to_uSteps(distance)==0) return ESP_OK; //already there
+    // {
+    //     state=(state==stepper_state_t::PARKING) ? stepper_state_t::PARKED : stepper_state_t::IDLE;
+    //     return ESP_OK;
+    // }
 
     direction_t dir=(distance>0.0f) ? direction_t::DIR_FORWARD : direction_t::DIR_BACKWARD;
     distance=fabsf(distance);

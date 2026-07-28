@@ -120,36 +120,35 @@ public:
 #define USTEPS_PER_MM       4.244f*USTEP_MULT
 
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
+enum update_type_t{UPD_SWAP, UPD_CENTER, UPD_NONE};
 struct stroke_t
 {
     direction_t direction;
     uint32_t total_time_us;
-    int32_t steps_corr_static;//tuned during many periods (I fron PI)
+    int32_t steps_corr_static;//tuned during many periods (I part of PI)
     int32_t abs_peak_enctck;
 
     int8_t errors_sign_num;//incr/decr for each period. if it reaches a threshold then incr/decr static correction
 };
 
+#define STP_CHNGEFLG_FREQ   0
+#define STP_CHNGEFLG_AMPL   1
+#define STP_CHNGEFLG_CENT   2
 class movement_profile_t
 {
     float frequency_hz;
     float amplitude_mm;//movent is between center +/- amp/2
     float center_mm;
 
-    bool freq_change_flag;
-    bool ampcenter_change_flag;
-
     float lower_limit_mm;
     float upper_limit_mm;
 
     SemaphoreHandle_t mutex;
-    stroke_t cycle[2][2];
+    stroke_t cycle[2];
+    uint8_t change_flags;
     bool stroke_idx;
-    bool which_active;
-
-
     bool stop_cond;
-    bool scheduled_switch;
+
 
     public:
     movement_profile_t(float _frequency, float _amplitude,
@@ -164,14 +163,12 @@ class movement_profile_t
     float get_upper_limit_mm() const {return upper_limit_mm;}
     float get_abs_upper_limit_mm() const {return TABLE_SCREW_MM-upper_limit_mm;}
     
-    stroke_t* get_current_active_stroke() {return &(cycle[which_active][stroke_idx]);}
-    stroke_t* get_active_stroke(bool _stroke_idx) {return &(cycle[which_active][stroke_idx]);}
-    stroke_t* get_stroke(bool _stroke_idx, bool _which_active) {return &(cycle[_which_active][stroke_idx]);}
+    stroke_t* get_current_stroke() {return &(cycle[stroke_idx]);}
+    stroke_t* get_stroke(bool _stroke_idx) {return &(cycle[_stroke_idx]);}
 
     bool get_stroke_idx() const {return stroke_idx;}
-    bool get_which_active() const {return which_active;}
     bool get_stop_cond() const {return stop_cond;}
-    bool get_scheduled_switch() const {return scheduled_switch;}
+    uint8_t get_change_flags() const {return change_flags;}
 
     /*settery*/
     bool crement_frequency_hz(bool incr);
@@ -180,15 +177,14 @@ class movement_profile_t
     bool crement_lower_limit_mm(bool incr);
     bool crement_upper_limit_mm(bool incr);
     void set_stop_cond(bool _cond){stop_cond=_cond;}
-
+    void set_stroke_idx(uint8_t _idx) {stroke_idx=_idx;}
 
     void incr_stroke_idx(){stroke_idx=!stroke_idx;}
-    void switch_stroke_buffers();
     void reset_stroke_idx() {stroke_idx=0;}
-    void recalculate_cycle(bool _which);
+    void recalculate_cycle();
     
-    void adjust_default_settings();
     private:
+    void adjust_default_settings();
 };
 extern movement_profile_t *global_move_profile;
 
@@ -243,7 +239,6 @@ enum stepper_state_t {
 #define STP_MOVETO_DEF_SPEED_MMPSEC         5.0f
 #define STP_MOVETO_CORR_RETVAL_CONTINUE     3
 class stepper_t
-
 {
     SemaphoreHandle_t mutex;
     stepper_state_t state;
@@ -259,6 +254,7 @@ class stepper_t
     int32_t moveto_corr_dest_enctck;
     uint8_t moveto_corr_retry_cntr;
     uint16_t moveto_corr_last_step_time;
+    bool skip_stroke_eval;
 
     rmt_symbol_word_t stroke_buffer[STP_MAX_STROKE_STEPS]; //holds the acceleration ramp
     rmt_symbol_word_t stroke_steady;

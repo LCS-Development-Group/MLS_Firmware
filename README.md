@@ -4,3 +4,4 @@
 - [ ] Unified remote access API
 - [ ] UART access
 - [ ] Full MLstarter procedure
+- [ ] Position recorder for measurements

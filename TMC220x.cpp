@@ -22,15 +22,16 @@ tmc22_t::tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_
     
     ESP_ERROR_CHECK(uart_param_config(_port, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(_port, _tx_pin, _rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-
     ESP_ERROR_CHECK(uart_driver_install(_port, TMC_UART_RX_BUFSIZ, TMC_UART_TX_BUFSIZ, 0, nullptr, 0));
 }
 
 esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 {
+    esp_err_t err=ESP_OK;
     #if TMC_CONFIRM_WRITE
         uint32_t data_pre=0xFU;
-        ESP_ERROR_CHECK(read_register(TMC_REG_IFCNT, &data_pre));
+        err=read_register(TMC_REG_IFCNT, &data_pre);
+        if(err!=ESP_OK) return err;
         data_pre=(data_pre+1U)&0xFFU;
     #endif
 
@@ -49,7 +50,7 @@ esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 
     frame[7]=calculate_CRC(frame, TMC_UART_WRITE_FRAME_SIZ-1);
 
-    esp_err_t err=send_traffic(frame, TMC_UART_WRITE_FRAME_SIZ);
+    err=send_traffic(frame, TMC_UART_WRITE_FRAME_SIZ);
     if(err!=ESP_OK) return err;
 
     /*ignoring the echo*/
@@ -58,7 +59,8 @@ esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 
     #if TMC_CONFIRM_WRITE
         uint32_t data_post=0xFU;
-        ESP_ERROR_CHECK(read_register(TMC_REG_IFCNT, &data_post));
+        err=read_register(TMC_REG_IFCNT, &data_post);
+        if(err!=ESP_OK) return err;
         data_post=data_post&0xFFU;
         if(data_post!=data_pre) 
         {
@@ -144,27 +146,29 @@ uint8_t tmc22_t::calculate_CRC(const uint8_t *frame, uint8_t len)
 esp_err_t tmc22_t::configure()
 {
     uint32_t value;
+    esp_err_t err=ESP_OK;
     /*general config*/
     value=
         (1UL<<6)| //pdn_disable
         (1UL<<7); //mstep_reg_select
-    ESP_ERROR_CHECK(write_register(TMC_REG_GCONF, value));
-
+    err=write_register(TMC_REG_GCONF, value);
+    if(err!=ESP_OK) return err;
+    
     /*Motor current*/
     value=
         (TMC_CURRENT_HOLD<<0)|  //IHOLD
         (TMC_CURRENT_RUN<<8)|   //RUN
         (TMC_HOLDDELAY<<16);    //IHOLDDELAY
-    ESP_ERROR_CHECK(write_register(TMC_REG_CURRENT, value));
+    err=write_register(TMC_REG_CURRENT, value);
+    if(err!=ESP_OK) return err;
 
     /*CHOPCONF*/
     value=TMC_REG_CHOPCONF_DEF;
     value&=~(0x0fU<<24);
     value|=(calc_ustep_config(USTEP_MULT)<<24);
     value|=(TMC_MRES_INTERP256<<28);
-    ESP_ERROR_CHECK(write_register(TMC_REG_CHOPCONF, value));
-
-
+    err=write_register(TMC_REG_CHOPCONF, value);
+    if(err!=ESP_OK) return err;
     return ESP_OK;
 }
 

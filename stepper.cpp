@@ -188,7 +188,13 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     tmc_driver=new tmc22_t(TMC_ADDR, TMC_PORT, TMC_RX_GPIO, TMC_TX_GPIO);
     if(tmc_driver==nullptr) CRIT_ERROR("TMC", "instance creation error");
     
-    ESP_ERROR_CHECK(tmc_driver->configure());
+
+    esp_err_t err=tmc_driver->configure();
+    #if DEBUG_TMC22_MISSING_FAIL
+        ESP_ERROR_CHECK(err);
+    #else
+        if(err!=ESP_OK) CRIT_HALT("TMC", "Config error: %s", esp_err_to_name(err));
+    #endif
 }
 
 
@@ -248,6 +254,10 @@ void stepper_t::continue_osc()
         state=IDLE;
         return;
     }
+
+        #if DEBUG_GATHER_ENC_DATA
+        xQueueSend(log_queue, &absolute_enctck, portMAX_DELAY);
+        #endif
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     if(move_profile->get_stroke_idx()==0)//start of period

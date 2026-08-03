@@ -13,16 +13,13 @@ esp_err_t encoder_init()
         I2C0_SDA,
         I2C0_SCL
     );
+    
     #if DEBUG_AS56_MISSING_FAIL
         ESP_ERROR_CHECK(err);//exit on fail
     #else
-        if(err!=ESP_OK) 
-        {
-            ESP_LOGE("ENC", "No device detected, check and reset");
-            vTaskDelay(portMAX_DELAY);
-            return err;
-        }
+        if(err!=ESP_OK) CRIT_HALT("ENC", "No device detected, check and reset");
     #endif
+
     ESP_ERROR_CHECK(as56_set_SF(enc_dev, as56_SF_t::SF4));
 
     uint8_t status;

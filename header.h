@@ -17,16 +17,24 @@
     {                                           \
         ESP_LOGE(__VA_ARGS__);      \
         exit(EXIT_FAILURE);                               \
-    }while(0)                                   
+    }while(0)           
+    
+#define CRIT_HALT(...)           \
+    do                                          \
+    {                                           \
+        ESP_LOGE(__VA_ARGS__);      \
+        vTaskDelay(portMAX_DELAY);                              \
+    }while(0)       
 
 extern QueueHandle_t log_queue;
 extern TaskHandle_t task_STEP_handle;
 extern TaskHandle_t task_INT_handle;
 extern TaskHandle_t task_LOG_handle;
 
-#define DEBUG_GATHER_ENC_DATA   true
-#define DEBUG_MOV_OVERRIDE_MSG  true
-#define DEBUG_AS56_MISSING_FAIL false
+#define DEBUG_GATHER_ENC_DATA       true
+#define DEBUG_MOV_OVERRIDE_MSG      true
+#define DEBUG_AS56_MISSING_FAIL     false
+#define DEBUG_TMC22_MISSING_FAIL    false
 
 /*GPIOS*/
 #define STEP_GPIO   GPIO_NUM_5

@@ -308,11 +308,14 @@ void stepper_t::continue_osc()
         xSemaphoreGive(move_profile->get_mutex());
 
         //dynamic correction
-        int32_t error_enctck=prev_stroke->abs_peak_enctck-absolute_enctck;
+        int32_t error_enctck;
+        if(prev_stroke->direction==direction_t::DIR_FORWARD)
+            error_enctck=prev_stroke->abs_peak_enctck-absolute_enctck;
+        else    
+            error_enctck=absolute_enctck-prev_stroke->abs_peak_enctck;
+
         int32_t error_steps=(int32_t)((float)error_enctck/STP_ENCTCK_PER_USTEP);
         
-        //positive error means falling short
-        if(prev_stroke->direction==direction_t::DIR_FORWARD) error_steps=-error_steps;
 
         //error counter
         if(error_steps>STP_OSC_CORRSTA_THR_STEPS)

@@ -6,7 +6,7 @@ tmc22_t::tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_
     //uart
     uart_config_t uart_config
     {
-        .baud_rate=TMC_BAUD,
+        .baud_rate=TMC::UART::BAUD,
         .data_bits=UART_DATA_8_BITS,
         .parity   =UART_PARITY_DISABLE,
         .stop_bits=UART_STOP_BITS_1,
@@ -22,21 +22,21 @@ tmc22_t::tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_
     
     ESP_ERROR_CHECK(uart_param_config(_port, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(_port, _tx_pin, _rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(uart_driver_install(_port, TMC_UART_RX_BUFSIZ, TMC_UART_TX_BUFSIZ, 0, nullptr, 0));
+    ESP_ERROR_CHECK(uart_driver_install(_port, TMC::UART::RX_BUFSIZ, TMC::UART::TX_BUFSIZ, 0, nullptr, 0));
 }
 
 esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 {
     esp_err_t err=ESP_OK;
-    #if TMC_CONFIRM_WRITE
+    #if TMC::CONFIRM_WRITE
         uint32_t data_pre=0xFU;
-        err=read_register(TMC_REG_IFCNT, &data_pre);
+        err=read_register(TMC::REG::IFCNT, &data_pre);
         if(err!=ESP_OK) return err;
         data_pre=(data_pre+1U)&0xFFU;
     #endif
 
 
-    uint8_t frame[TMC_UART_WRITE_FRAME_SIZ];
+    uint8_t frame[TMC::UART::WRITE_FRAME_SIZ];
 
     frame[0]=0x05;              //sync nibble + reserved
     frame[1]=addr&0x03;         //device address
@@ -48,18 +48,18 @@ esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
     frame[5]=(data>>8);
     frame[6]=(data>>0);
 
-    frame[7]=calculate_CRC(frame, TMC_UART_WRITE_FRAME_SIZ-1);
+    frame[7]=calculate_CRC(frame, TMC::UART::WRITE_FRAME_SIZ-1);
 
-    err=send_traffic(frame, TMC_UART_WRITE_FRAME_SIZ);
+    err=send_traffic(frame, TMC::UART::WRITE_FRAME_SIZ);
     if(err!=ESP_OK) return err;
 
     /*ignoring the echo*/
     uint8_t len=uart_read_bytes(port, frame, sizeof(frame), pdMS_TO_TICKS(50));
     if(len!=sizeof(frame)) return ESP_ERR_TIMEOUT;
 
-    #if TMC_CONFIRM_WRITE
+    #if TMC::CONFIRM_WRITE
         uint32_t data_post=0xFU;
-        err=read_register(TMC_REG_IFCNT, &data_post);
+        err=read_register(TMC::REG::IFCNT, &data_post);
         if(err!=ESP_OK) return err;
         data_post=data_post&0xFFU;
         if(data_post!=data_pre) 
@@ -75,31 +75,31 @@ esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 esp_err_t tmc22_t::read_register(uint8_t reg, uint32_t *data)
 {
     *data=0xff;
-    uint8_t frame[TMC_UART_READ_FRAME_SIZ];
+    uint8_t frame[TMC::UART::READ_FRAME_SIZ];
 
     frame[0]=0x05;              //sync nibble + reserved
     frame[1]=addr&0x03;         //device address
     frame[2]=(reg&0x7F)|0x00;   //register address + read bit
 
-    frame[3]=calculate_CRC(frame, TMC_UART_READ_FRAME_SIZ-1);
+    frame[3]=calculate_CRC(frame, TMC::UART::READ_FRAME_SIZ-1);
 
-    esp_err_t err=send_traffic(frame, TMC_UART_READ_FRAME_SIZ);
+    esp_err_t err=send_traffic(frame, TMC::UART::READ_FRAME_SIZ);
     if(err!=ESP_OK) return err; 
 
-    uint8_t traffic[TMC_UART_REPLY_FRAME_SIZ+TMC_UART_READ_FRAME_SIZ];
+    uint8_t traffic[TMC::UART::REPLY_FRAME_SIZ+TMC::UART::READ_FRAME_SIZ];
     
     /*read reply*/
     uint8_t len=uart_read_bytes(port, traffic, sizeof(traffic), pdMS_TO_TICKS(50));
 
     const uint8_t*reply;
-    if(len==TMC_UART_REPLY_FRAME_SIZ) reply=&traffic[0];//only reply
+    if(len==TMC::UART::REPLY_FRAME_SIZ) reply=&traffic[0];//only reply
     else
     {
         if(len==sizeof(traffic)) reply=&traffic[4]; //reply+echo
         else return ESP_ERR_TIMEOUT;
     }
 
-    if(calculate_CRC(reply, TMC_UART_REPLY_FRAME_SIZ-1)!=reply[7]) return ESP_ERR_INVALID_CRC;
+    if(calculate_CRC(reply, TMC::UART::REPLY_FRAME_SIZ-1)!=reply[7]) return ESP_ERR_INVALID_CRC;
 
     /*parse into data*/
     *data=
@@ -150,29 +150,27 @@ esp_err_t tmc22_t::configure()
     /*general config*/
     value=
         (1UL<<6)| //pdn_disable
-        (1UL<<7); //mstep_reg_select
-    err=write_register(TMC_REG_GCONF, value);
+        (1UL<<7); //mstep_REG::select
+    err=write_register(TMC::REG::GCONF, value);
     if(err!=ESP_OK) return err;
     
     /*Motor current*/
     value=
-        (TMC_CURRENT_HOLD<<0)|  //IHOLD
-        (TMC_CURRENT_RUN<<8)|   //RUN
-        (TMC_HOLDDELAY<<16);    //IHOLDDELAY
-    err=write_register(TMC_REG_CURRENT, value);
+        (TMC::SETTINGS::CURRENT_HOLD<<0)|  //IHOLD
+        (TMC::SETTINGS::CURRENT_RUN<<8)|   //RUN
+        (TMC::SETTINGS::HOLDDELAY<<16);    //IHOLDDELAY
+    err=write_register(TMC::REG::CURRENT, value);
     if(err!=ESP_OK) return err;
 
     /*CHOPCONF*/
-    value=TMC_REG_CHOPCONF_DEF;
+    value=TMC::SETTINGS::CHOPCONF_DEF;
     value&=~(0x0fU<<24);
-    value|=(calc_ustep_config(USTEP_MULT)<<24);
-    value|=(TMC_MRES_INTERP256<<28);
-    err=write_register(TMC_REG_CHOPCONF, value);
+    value|=(calc_ustep_config(STATIC_PARAM::USTEP_MULT)<<24);
+    value|=(TMC::SETTINGS::MRES_INTERP256<<28);
+    err=write_register(TMC::REG::CHOPCONF, value);
     if(err!=ESP_OK) return err;
     return ESP_OK;
 }
-
-
 
 uint32_t tmc22_t::calc_ustep_config(uint16_t ustep)
 {

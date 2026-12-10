@@ -8,8 +8,8 @@
 #include "driver/rmt_tx.h"
 #include "driver/rmt_encoder.h"
 #include "driver/uart.h"
-#include "button.h"
 #include "i2cdev.h"
+#include "com_protocol.h"
 
 #include <cstdlib>
 #define CRIT_ERROR(...)           \
@@ -28,51 +28,60 @@
 
 extern QueueHandle_t log_queue;
 extern TaskHandle_t task_STEP_handle;
-extern TaskHandle_t task_INT_handle;
 extern TaskHandle_t task_LOG_handle;
+extern TaskHandle_t task_COM_handle;
 
 #define DEBUG_GATHER_ENC_DATA       true
 #define DEBUG_MOV_OVERRIDE_MSG      true
 #define DEBUG_AS56_MISSING_FAIL     false
 #define DEBUG_TMC22_MISSING_FAIL    false
 
-/*GPIOS*/
-#define STEP_GPIO   GPIO_NUM_5
-#define DIR_GPIO    GPIO_NUM_4
-
-#define TMC_RX_GPIO     GPIO_NUM_6
-#define TMC_TX_GPIO     GPIO_NUM_7
-#define TMC_EN_GPIO     GPIO_NUM_15
-#define TMC_DIAG_GPIO   GPIO_NUM_16
-
-#define TMC_ENABLED_LVL 0
-
-/*TMC2209 driver*/
+/*TMC2209 stepper motor driver*/
 //https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
-#define TMC_ADDR    0               //defined by MS1/MS2
-#define TMC_PORT    UART_NUM_2
-#define TMC_BAUD    115200
-#define TMC_UART_RX_BUFSIZ  256
-#define TMC_UART_TX_BUFSIZ  0
 
-#define TMC_UART_WRITE_FRAME_SIZ    8
-#define TMC_UART_READ_FRAME_SIZ     4
-#define TMC_UART_REPLY_FRAME_SIZ    8 //reply+ potential echo
+namespace TMC
+{
+    namespace GPIOS
+    {
+        constexpr gpio_num_t STEP   =GPIO_NUM_5;
+        constexpr gpio_num_t DIR    =GPIO_NUM_4;
+        constexpr gpio_num_t RX     =GPIO_NUM_6;
+        constexpr gpio_num_t TX     =GPIO_NUM_7;
+        constexpr gpio_num_t EN     =GPIO_NUM_15;
+        constexpr gpio_num_t DIAG   =GPIO_NUM_15;
+        constexpr uint8_t ENABLED_LVL=0;
+    };
+    namespace UART
+    {
+        constexpr uint8_t ADDR      =0;//defined by MS1/MS2
+        constexpr uart_port_t PORT  =UART_NUM_2;
+        constexpr uint32_t BAUD     =115200;
 
+        constexpr uint16_t RX_BUFSIZ    =256;
+        constexpr uint16_t TX_BUFSIZ    =0;
 
-//(CS+1)/32*2.8A
-//motor max is 1.7A
-#define TMC_CURRENT_HOLD        8U //0.788A
-#define TMC_CURRENT_RUN         12U //1.138A
-#define TMC_HOLDDELAY           15U //0-15
-#define TMC_REG_CHOPCONF_DEF    0x10000053            
-#define TMC_MRES_INTERP256      1U //interpolate to 256 usteps on top of MRES
-
-#define TMC_REG_GCONF       0x00
-#define TMC_REG_IFCNT       0x02 //write counter
-#define TMC_REG_DEBUG       0x06
-#define TMC_REG_CURRENT     0x10
-#define TMC_REG_CHOPCONF    0x6C
+        constexpr uint8_t WRITE_FRAME_SIZ   =8;
+        constexpr uint8_t READ_FRAME_SIZ    =4;//reply+ potential echo
+        constexpr uint8_t REPLY_FRAME_SIZ   =8;
+    };
+    namespace SETTINGS
+    {
+        constexpr uint32_t CURRENT_HOLD         =8U; //0.788A
+        constexpr uint32_t CURRENT_RUN          =12U; //1.138A
+        constexpr uint32_t HOLDDELAY            =15U; //0-15
+        constexpr uint32_t CHOPCONF_DEF         =0x10000053;            
+        constexpr uint32_t MRES_INTERP256       =1U; //interpolate to 256 usteps on top of MRES
+    };
+    namespace REG
+    {
+        constexpr uint8_t GCONF     =0x00;
+        constexpr uint8_t IFCNT     =0x02; //write counter
+        constexpr uint8_t DEBUG     =0x06;
+        constexpr uint8_t CURRENT   =0x10;
+        constexpr uint8_t CHOPCONF  =0x6C;
+    };
+};
+#define TMC_CONFIRM_WRITE true 
 
 class tmc22_t
 {
@@ -97,38 +106,34 @@ public:
     esp_err_t send_traffic(const uint8_t *frame, uint8_t len);
 };
 
-/*settings*/
-#define TMC_CONFIRM_WRITE       true
-#define TABLE_SCREW_MM          15.05f
-#define USTEP_MULT              16
-
-/*default values*/
-#define STP_OSC_DEF_FREQ_HZ     0.5f //frequency
-#define STP_OSC_DEF_AMPL_MM     2.0f //amplitude
-#define STP_OSC_DEF_CNTR_MM     7.50f //center
-#define STP_OSC_DEF_LLIM_MM     2.0f //lower limit
-#define STP_OSC_DEF_ULIM_MM     2.0f //upper limit (distance from screw, not absoute value)
-
-//min/max
-#define STP_OSC_MIN_FREQ_HZ     0.25f
-#define STP_OSC_MAX_FREQ_HZ     10.0f
-#define STP_OSC_MIN_AMPL_MM     0.5f
-#define STP_OSC_MAX_AMPL_MM     15.0f
-
-//increemnting step values
-#define STP_OSC_FREQ_CREMENT_HZ 0.25f
-#define STP_OSC_AMPL_CREMENT_MM 0.5f
-#define STP_OSC_CNTR_CREMENT_MM 0.5f
-#define STP_OSC_LLIM_CREMENT_MM 0.5f
-#define STP_OSC_ULIM_CREMENT_MM 0.5f
-
+/*==============================================================================================*/
+/* MOVEMENT                                                                                     */
+/*==============================================================================================*/
 
 /*static values (dont touch)*/
-#define TABLE_FULL_LEN_MM   25.0f
-#define PINION_CIRC         47.123f
-#define FULLSTEPS_PER_ROT   200
-#define USTEPS_PER_MM       4.244f*USTEP_MULT
+namespace STATIC_PARAM
+{
+    constexpr uint8_t USTEP_MULT        =16;
+    constexpr float TABLE_FULL_LEN_MM   =25.0f;
+    constexpr float PINION_CIRC         =47.123f;
+    constexpr uint8_t FULLSTEPS_PER_ROT =200;
+    constexpr float USTEPS_PER_MM       =4.244f*USTEP_MULT;
+};
 
+namespace DYNAMIC_PARAM
+{
+    constexpr float MIN_FREQ_HZ=0.25f; 
+    constexpr float MAX_FREQ_HZ=1.0f; 
+    constexpr float DEF_FREQ_HZ=5.5f;
+
+    constexpr float MIN_AMPL_MM=0.5f; 
+    constexpr float MAX_AMPL_MM=2.0f; 
+    constexpr float DEF_AMPL_MM=15.0f;
+
+    constexpr float DEF_CNTR_MM=7.5f;
+    constexpr float DEF_LLIM_MM=2.0f;
+    constexpr float DEF_ULIM_MM=2.0f;
+};
 enum direction_t{DIR_FORWARD, DIR_BACKWARD};
 struct stroke_t
 {
@@ -151,13 +156,13 @@ class movement_profile_t
 
     float lower_limit_mm;
     float upper_limit_mm;
+    float screw_mm;
 
     SemaphoreHandle_t mutex;
     stroke_t cycle[2];
     uint8_t change_flags;
     bool stroke_idx;
     bool stop_cond;
-
 
     public:
     movement_profile_t(float _frequency, float _amplitude,
@@ -170,7 +175,8 @@ class movement_profile_t
     float get_center_mm() const {return center_mm;}
     float get_lower_limit_mm() const {return lower_limit_mm;}
     float get_upper_limit_mm() const {return upper_limit_mm;}
-    float get_abs_upper_limit_mm() const {return TABLE_SCREW_MM-upper_limit_mm;}
+    float get_abs_upper_limit_mm() const {return screw_mm-upper_limit_mm;}
+    float get_screw() const {return screw_mm;}
     
     stroke_t* get_current_stroke() {return &(cycle[stroke_idx]);}
     stroke_t* get_stroke(bool _stroke_idx) {return &(cycle[_stroke_idx]);}
@@ -180,11 +186,13 @@ class movement_profile_t
     uint8_t get_change_flags() const {return change_flags;}
 
     /*settery*/
-    bool crement_frequency_hz(bool incr);
-    bool crement_amplitude_mm(bool incr);
-    bool crement_center_mm(bool incr);
-    bool crement_lower_limit_mm(bool incr);
-    bool crement_upper_limit_mm(bool incr);
+    esp_err_t set_freq(float *val);
+    esp_err_t set_ampl(float *val);
+    esp_err_t set_llim(float *val);
+    esp_err_t set_ulim(float *val);
+    esp_err_t set_center(float *val);
+    esp_err_t set_screw(float *val);
+
     void set_stop_cond(bool _cond){stop_cond=_cond;}
     void set_stroke_idx(uint8_t _idx) {stroke_idx=_idx;}
 
@@ -197,21 +205,57 @@ class movement_profile_t
 };
 extern movement_profile_t *global_move_profile;
 
-uint32_t distance_to_uSteps(float distance_mm);
-uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period);
+static int32_t distance_to_uSteps(float distance_mm)
+{
+    if(distance_mm<=0.0f) distance_mm*=(-1);
+    return (uint32_t)(distance_mm*STATIC_PARAM::USTEPS_PER_MM+0.5f);
+}
+static uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period)
+{
+    uint16_t step_time_us=0;
+    if(frequency_hz>0.0f && steps_per_period>0)
+    {
+        float step_time_us_float=1000000.0f/(frequency_hz*(float)steps_per_period);
+        step_time_us=(uint16_t)(step_time_us_float+0.5f);
+        
+    }
+    if(step_time_us<2) step_time_us=2;
+    return step_time_us;
+}
+
+/*==============================================================================================*/
+/* STEPPER CONTROL                                                                              */
+/*==============================================================================================*/
 
 void task_stepper(void *args);
 void stepper_init();
 
-#define STP_NTCODE_START_OSC        0
-#define STP_NTCODE_STOP_OSC         1
-#define STP_NTCODE_ESTOP            2
-#define STP_NTCODE_PICK_UP          3
-#define STP_NTCODE_PUT_DOWN         4
-#define STP_NTCODE_ENABLE           5
-#define STP_NTCODE_DISABLE          6
-#define STP_NTCODE_DEBUG            7
-#define STP_NTCODE_MOVE_FINISHED    8
+namespace STP
+{
+    enum stepper_state_t {
+        IDLE, 
+        OSCILATING, 
+        OSC_START,
+        POSITIONING,
+        PARKING,
+        PARKED,
+        FAULT
+    };
+    namespace NTCODE
+    {
+        constexpr uint8_t NOP           =0x00;
+        constexpr uint8_t START_OSC     =0x01;
+        constexpr uint8_t STOP_OSC      =0x02;
+        constexpr uint8_t ESTOP         =0x03;
+        constexpr uint8_t EESTOP        =0x04;
+        constexpr uint8_t PICK_UP       =0x05;
+        constexpr uint8_t PUT_DOWN      =0x06;
+        constexpr uint8_t ENABLE        =0x07;
+        constexpr uint8_t DISABLE       =0x08;
+        constexpr uint8_t DEBUG         =0x09;
+        constexpr uint8_t MOVE_FINISHED =0x0A;
+    };
+};
 
 extern rmt_channel_handle_t rmt_tx;
 extern rmt_tx_channel_config_t rmt_cfg;
@@ -219,13 +263,7 @@ extern rmt_encoder_handle_t copy_encoder;
 extern rmt_copy_encoder_config_t copy_encoder_config;
 
 extern rmt_symbol_word_t single_step;
-enum stepper_state_t {
-    IDLE, 
-    OSCILATING, 
-    OSC_START,
-    POSITIONING,
-    PARKING,
-    PARKED};
+
 
 #define STP_ENCTCK_PER_MM       86.921f
 #define STP_MM_PER_ENCTCK       0.0115f
@@ -244,7 +282,7 @@ enum stepper_state_t {
 class stepper_t
 {
     SemaphoreHandle_t mutex;
-    stepper_state_t state;
+    STP::stepper_state_t state;
     tmc22_t *tmc_driver;
     bool enabled;
     movement_profile_t *move_profile;
@@ -276,14 +314,14 @@ public:
     esp_err_t move_to(float destination_mm, float speed_mmpsec=STP_MOVETO_DEF_SPEED_MMPSEC);
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
-    void set_idle_state() {state=IDLE;}
-    void set_state(stepper_state_t _state) {state=_state;}
+    void set_idle_state() {state=STP::stepper_state_t::IDLE;}
+    void set_state(STP::stepper_state_t _state) {state=_state;}
     uint8_t correct_move_to();
 
     //getters
     bool get_enabled() const {return enabled;}
     SemaphoreHandle_t get_mutex() const {return mutex;}
-    stepper_state_t get_state() const {return state;}
+    STP::stepper_state_t get_state() const {return state;}
 
     void reset_absolute_pos_accumulator();
 
@@ -297,34 +335,106 @@ private:
 };
 extern stepper_t *stepper;
 
-/*interface*/
+/*==============================================================================================*/
+/* REMOTE INTERFACE                                                                             */
+/*==============================================================================================*/
 
-#define INT_SW_P_PIN    GPIO_NUM_12
-#define INT_SW_O_PIN    GPIO_NUM_11
-#define INT_SW_N_PIN    GPIO_NUM_10
+void task_com_main(void *args);
+extern QueueHandle_t task_com_queue;
+void com_init();
 
-extern TaskHandle_t task_INT_handle;
-void task_interface(void*args);
-void interface_init();
+namespace COM
+{
+    namespace UART
+    {
+        constexpr gpio_num_t RX_PIN=GPIO_NUM_42;
+        constexpr gpio_num_t TX_PIN=GPIO_NUM_41;
+        constexpr uart_port_t PORT=UART_NUM_1;
+        constexpr uint16_t RX_BUF_SIZE=256;
+        constexpr uint16_t TX_BUF_SIZE=256;
+        constexpr uint8_t UART_EVNT_QUEUE_LEN=16;
+    }
 
-#define INT_SW_P_NTCODE_CLICK   0
-#define INT_SW_P_NTCODE_PRESS   1
-#define INT_SW_O_NTCODE_CLICK   2
-#define INT_SW_O_NTCODE_PRESS   3
-#define INT_SW_N_NTCODE_CLICK   4
-#define INT_SW_N_NTCODE_PRESS   5
+    union __attribute__((packed)) Frame
+    {
+        uint8_t raw[COM_PROTOCOL::FRAME_SIZE];
+        struct __attribute__((packed))
+        {
+            uint8_t start[2];
+            uint8_t transact_id;
+            COM_PROTOCOL::OPCODE opcode;
+            COM_PROTOCOL::REGISTER reg;
+            uint32_t data;
+            uint16_t crc;
+        };
+    };
+    
+}
 
-typedef void (*menu_action_t)(void);
+class Communicator_t
+{
+    SemaphoreHandle_t mutex;
+    uint8_t loading_frame_idx;//for keeping track of split frames
+    COM::Frame loading_frame;
+    movement_profile_t *move_profile;
 
-typedef struct{
-    const char *title;
-    menu_action_t p_click_handler;
-    menu_action_t o_click_handler;
-    menu_action_t n_click_handler;
-    menu_action_t on_select;
-}menu_entry_t;
+    public: 
+        Communicator_t(movement_profile_t * _move_profile);
+        void parse_rx_bytes(const uint8_t* data, uint8_t len);
+        void reset_parser();
+        void send_frame(uint8_t transact_id, COM_PROTOCOL::OPCODE opcode, COM_PROTOCOL::REGISTER reg, uint32_t data);
 
-extern const menu_entry_t menu[];
+    private:
+        void process_loaded_frame();
+        uint16_t calc_CRC16(COM::Frame *frame);
+        esp_err_t validate_CRC16(COM::Frame *frame);
+
+        esp_err_t read_register(COM_PROTOCOL::REGISTER reg, uint32_t *data);
+        esp_err_t write_register(COM_PROTOCOL::REGISTER reg, uint32_t *data);
+};
+
+extern Communicator_t* Comm;
+
+static inline uint32_t float_to_u32(float val)
+{
+    uint32_t out=0;
+    memcpy(&out, &val, sizeof(uint32_t));
+    return out;
+}
+static inline float u32_to_float(uint32_t val)
+{
+    float out=0;
+    memcpy(&out, &val, sizeof(float));
+    return out;
+}
+
+// /*interface*/
+// #define INT_SW_P_PIN    GPIO_NUM_12
+// #define INT_SW_O_PIN    GPIO_NUM_11
+// #define INT_SW_N_PIN    GPIO_NUM_10
+
+// extern TaskHandle_t task_INT_handle;
+// void task_interface(void*args);
+// void interface_init();
+
+// #define INT_SW_P_NTCODE_CLICK   0
+// #define INT_SW_P_NTCODE_PRESS   1
+// #define INT_SW_O_NTCODE_CLICK   2
+// #define INT_SW_O_NTCODE_PRESS   3
+// #define INT_SW_N_NTCODE_CLICK   4
+// #define INT_SW_N_NTCODE_PRESS   5
+
+// typedef void (*menu_action_t)(void);
+
+// typedef struct{
+//     const char *title;
+//     menu_action_t p_click_handler;
+//     menu_action_t o_click_handler;
+//     menu_action_t n_click_handler;
+//     menu_action_t on_select;
+// }menu_entry_t;
+
+// extern const menu_entry_t menu[];
 
 
 /*AS5600 Encoder*/

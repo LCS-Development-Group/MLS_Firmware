@@ -64,125 +64,203 @@ void movement_profile_t::adjust_default_settings()
 }
 
 
-bool movement_profile_t::crement_frequency_hz(bool incr)
+esp_err_t movement_profile_t::set_freq(float *val)
 {
-    if(incr)//increment
+    if(*val>STP_OSC_MAX_FREQ_HZ || *val<STP_OSC_MIN_FREQ_HZ)
     {
-        if((frequency_hz+STP_OSC_FREQ_CREMENT_HZ)>STP_OSC_MAX_FREQ_HZ) return false;
-        else
-        {
-            frequency_hz+=STP_OSC_FREQ_CREMENT_HZ;
-            change_flags|=(1<<STP_CHNGEFLG_FREQ);
-            return true;
-        }
+        *val=frequency_hz;
+        return ESP_FAIL;
     }
-    else//decrement
-    {
-        if((frequency_hz-STP_OSC_FREQ_CREMENT_HZ)<STP_OSC_MIN_FREQ_HZ) return false;
-        else
-        {
-            frequency_hz-=STP_OSC_FREQ_CREMENT_HZ;
-            change_flags|=(1<<STP_CHNGEFLG_FREQ);
-            return true;
-        }
-    }
+    frequency_hz=*val;
+    change_flags|=(1<<STP_CHNGEFLG_FREQ);
+    return ESP_OK;
 }
 
-bool movement_profile_t::crement_amplitude_mm(bool incr)
+esp_err_t movement_profile_t::set_ampl(float *val)
 {
-    if(incr)//increment
+    if(*val>STP_OSC_MAX_AMPL_MM ||
+    *val<STP_OSC_MIN_AMPL_MM ||
+    (center_mm+*val/2)>get_abs_upper_limit_mm() ||
+    (center_mm-*val/2)<lower_limit_mm)
     {
-        float new_amp=amplitude_mm+STP_OSC_AMPL_CREMENT_MM;
-        if(new_amp>STP_OSC_MAX_AMPL_MM ||
-        (center_mm+new_amp/2)>get_abs_upper_limit_mm() ||
-        (center_mm-new_amp/2)<lower_limit_mm) return false;
-        else
-        {
-            amplitude_mm+=STP_OSC_AMPL_CREMENT_MM;
-            change_flags|=(1<<STP_CHNGEFLG_AMPL);
-            return true;
-        }
+        *val=amplitude_mm;
+        return ESP_FAIL;
     }
-    else//decrement
-    {
-        if((amplitude_mm-STP_OSC_AMPL_CREMENT_MM)<STP_OSC_MIN_AMPL_MM) return false;
-        else
-        {
-            amplitude_mm-=STP_OSC_AMPL_CREMENT_MM;
-            change_flags|=(1<<STP_CHNGEFLG_AMPL);
-            return true;
-        }
-    }
+    amplitude_mm=*val;
+    change_flags|=(1<<STP_CHNGEFLG_AMPL);
+    return ESP_OK;
 }
 
-bool movement_profile_t::crement_center_mm(bool incr)
+esp_err_t movement_profile_t::set_llim(float *val)
 {
-    if(incr)//increment
+    if((center_mm-amplitude_mm/2)<*val || *val<0.0f)
     {
-        if((center_mm+STP_OSC_CNTR_CREMENT_MM+amplitude_mm/2)>get_abs_upper_limit_mm()) return false;
-        else
-        {
-            center_mm+=STP_OSC_CNTR_CREMENT_MM;
-            change_flags|=(1<<STP_CHNGEFLG_CENT);
-            return true;
-        }
+        *val=lower_limit_mm;
+        return ESP_FAIL;
     }
-    else//decrement
-    {
-        if((center_mm-STP_OSC_CNTR_CREMENT_MM-amplitude_mm/2)<lower_limit_mm) return false;
-        else
-        {
-            center_mm-=STP_OSC_CNTR_CREMENT_MM;
-            change_flags|=(1<<STP_CHNGEFLG_CENT);
-            return true;
-        }
-    }
+    lower_limit_mm=*val;
+    return ESP_OK;
 }
 
-bool movement_profile_t::crement_lower_limit_mm(bool incr)
+esp_err_t movement_profile_t::set_ulim(float *val)
 {
-    if(incr)//increment
+    if((screw_mm-*val)<(center_mm+amplitude_mm/2) || *val<0.0f)
     {
-        if((center_mm-amplitude_mm/2)<(lower_limit_mm+STP_OSC_LLIM_CREMENT_MM)) return false;
-        else 
-        {
-            lower_limit_mm+=STP_OSC_LLIM_CREMENT_MM;
-            return true;
-        }
+        *val=upper_limit_mm;
+        return ESP_FAIL;
     }
-    else//decrement
-    {
-        if((lower_limit_mm-STP_OSC_LLIM_CREMENT_MM)<0.0f) return false;
-        else
-        {
-            lower_limit_mm-=STP_OSC_LLIM_CREMENT_MM;
-            return true;
-        }
-    }
+    upper_limit_mm=*val;
+    return ESP_OK;
 }
 
-bool movement_profile_t::crement_upper_limit_mm(bool incr)
+esp_err_t movement_profile_t::set_center(float *val)
 {
-    if(incr)//increment
+    if((*val+amplitude_mm/2)>get_abs_upper_limit_mm() ||
+    (*val-amplitude_mm/2)<lower_limit_mm)
     {
-        //this will be established via homing. for now hardcoded screw position
-        if((TABLE_SCREW_MM-upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<(center_mm+amplitude_mm/2)) return false;
-        else
-        {
-            upper_limit_mm+=STP_OSC_ULIM_CREMENT_MM;
-            return true;
-        }
+        *val=center_mm;
+        return ESP_FAIL;
     }
-    else//decrement
-    {
-        if((upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<0.0f) return false;
-        else
-        {
-            upper_limit_mm-=STP_OSC_ULIM_CREMENT_MM;
-            return true;
-        }
-    }
+    center_mm=*val;
+    change_flags|=(1<<STP_CHNGEFLG_CENT);
+    return ESP_OK;
 }
+
+esp_err_t movement_profile_t::set_screw(float *val)
+{
+    // if(*val<0.0f || (*val-upper_limit_mm)<(center_mm+amplitude_mm/2))
+    // {
+    //     *val=screw_mm;
+    //     return ESP_FAIL;
+    // }
+    screw_mm=*val;
+    //adjust values
+    return ESP_OK;
+}
+
+
+
+
+
+// bool movement_profile_t::crement_frequency_hz(bool incr)
+// {
+//     if(incr)//increment
+//     {
+//         if((frequency_hz+STP_OSC_FREQ_CREMENT_HZ)>STP_OSC_MAX_FREQ_HZ) return false;
+//         else
+//         {
+//             frequency_hz+=STP_OSC_FREQ_CREMENT_HZ;
+//             change_flags|=(1<<STP_CHNGEFLG_FREQ);
+//             return true;
+//         }
+//     }
+//     else//decrement
+//     {
+//         if((frequency_hz-STP_OSC_FREQ_CREMENT_HZ)<STP_OSC_MIN_FREQ_HZ) return false;
+//         else
+//         {
+//             frequency_hz-=STP_OSC_FREQ_CREMENT_HZ;
+//             change_flags|=(1<<STP_CHNGEFLG_FREQ);
+//             return true;
+//         }
+//     }
+// }
+
+// bool movement_profile_t::crement_amplitude_mm(bool incr)
+// {
+//     if(incr)//increment
+//     {
+//         float new_amp=amplitude_mm+STP_OSC_AMPL_CREMENT_MM;
+//         if(new_amp>STP_OSC_MAX_AMPL_MM ||
+//         (center_mm+new_amp/2)>get_abs_upper_limit_mm() ||
+//         (center_mm-new_amp/2)<lower_limit_mm) return false;
+//         else
+//         {
+//             amplitude_mm+=STP_OSC_AMPL_CREMENT_MM;
+//             change_flags|=(1<<STP_CHNGEFLG_AMPL);
+//             return true;
+//         }
+//     }
+//     else//decrement
+//     {
+//         if((amplitude_mm-STP_OSC_AMPL_CREMENT_MM)<STP_OSC_MIN_AMPL_MM) return false;
+//         else
+//         {
+//             amplitude_mm-=STP_OSC_AMPL_CREMENT_MM;
+//             change_flags|=(1<<STP_CHNGEFLG_AMPL);
+//             return true;
+//         }
+//     }
+// }
+
+// bool movement_profile_t::crement_center_mm(bool incr)
+// {
+//     if(incr)//increment
+//     {
+//         if((center_mm+STP_OSC_CNTR_CREMENT_MM+amplitude_mm/2)>get_abs_upper_limit_mm()) return false;
+//         else
+//         {
+//             center_mm+=STP_OSC_CNTR_CREMENT_MM;
+//             change_flags|=(1<<STP_CHNGEFLG_CENT);
+//             return true;
+//         }
+//     }
+//     else//decrement
+//     {
+//         if((center_mm-STP_OSC_CNTR_CREMENT_MM-amplitude_mm/2)<lower_limit_mm) return false;
+//         else
+//         {
+//             center_mm-=STP_OSC_CNTR_CREMENT_MM;
+//             change_flags|=(1<<STP_CHNGEFLG_CENT);
+//             return true;
+//         }
+//     }
+// }
+
+// bool movement_profile_t::crement_lower_limit_mm(bool incr)
+// {
+//     if(incr)//increment
+//     {
+//         if((center_mm-amplitude_mm/2)<(lower_limit_mm+STP_OSC_LLIM_CREMENT_MM)) return false;
+//         else 
+//         {
+//             lower_limit_mm+=STP_OSC_LLIM_CREMENT_MM;
+//             return true;
+//         }
+//     }
+//     else//decrement
+//     {
+//         if((lower_limit_mm-STP_OSC_LLIM_CREMENT_MM)<0.0f) return false;
+//         else
+//         {
+//             lower_limit_mm-=STP_OSC_LLIM_CREMENT_MM;
+//             return true;
+//         }
+//     }
+// }
+
+// bool movement_profile_t::crement_upper_limit_mm(bool incr)
+// {
+//     if(incr)//increment
+//     {
+//         //this will be established via homing. for now hardcoded screw position
+//         if((TABLE_SCREW_MM-upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<(center_mm+amplitude_mm/2)) return false;
+//         else
+//         {
+//             upper_limit_mm+=STP_OSC_ULIM_CREMENT_MM;
+//             return true;
+//         }
+//     }
+//     else//decrement
+//     {
+//         if((upper_limit_mm-STP_OSC_ULIM_CREMENT_MM)<0.0f) return false;
+//         else
+//         {
+//             upper_limit_mm-=STP_OSC_ULIM_CREMENT_MM;
+//             return true;
+//         }
+//     }
+// }
 
 void movement_profile_t::recalculate_cycle()
 {
@@ -216,23 +294,4 @@ void movement_profile_t::recalculate_cycle()
 
         change_flags&=~(1<<STP_CHNGEFLG_CENT);
     }
-}
-
-uint32_t distance_to_uSteps(float distance_mm)
-{
-    if(distance_mm<=0.0f) distance_mm*=(-1);
-    return (uint32_t)(distance_mm*USTEPS_PER_MM+0.5f);
-}
-
-uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period)
-{
-    uint16_t step_time_us=0;
-    if(frequency_hz>0.0f && steps_per_period>0)
-    {
-        float step_time_us_float=1000000.0f/(frequency_hz*(float)steps_per_period);
-        step_time_us=(uint16_t)(step_time_us_float+0.5f);
-        
-    }
-    if(step_time_us<2) step_time_us=2;
-    return step_time_us;
 }

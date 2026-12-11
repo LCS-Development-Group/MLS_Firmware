@@ -26,12 +26,16 @@
         vTaskDelay(portMAX_DELAY);                              \
     }while(0)       
 
-extern QueueHandle_t log_queue;
-extern TaskHandle_t task_STEP_handle;
-extern TaskHandle_t task_LOG_handle;
-extern TaskHandle_t task_COM_handle;
+extern TaskHandle_t task_STP_handle;
+extern QueueHandle_t task_STP_queue;
 
-#define DEBUG_GATHER_ENC_DATA       true
+extern QueueHandle_t log_queue;
+extern TaskHandle_t task_LOG_handle;
+
+extern TaskHandle_t task_COM_handle;
+extern QueueHandle_t task_COM_queue;
+
+#define DEBUG_GATHER_ENC_DATA       false
 #define DEBUG_MOV_OVERRIDE_MSG      true
 #define DEBUG_AS56_MISSING_FAIL     false
 #define DEBUG_TMC22_MISSING_FAIL    false
@@ -227,11 +231,12 @@ static uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per
 /* STEPPER CONTROL                                                                              */
 /*==============================================================================================*/
 
-void task_stepper(void *args);
+void task_stp_main(void *args);
 void stepper_init();
 
 namespace STP
 {
+    constexpr uint8_t QSIZE=8;
     enum stepper_state_t {
         IDLE, 
         OSCILATING, 
@@ -249,11 +254,14 @@ namespace STP
         constexpr uint8_t ESTOP         =0x03;
         constexpr uint8_t EESTOP        =0x04;
         constexpr uint8_t PICK_UP       =0x05;
-        constexpr uint8_t PUT_DOWN      =0x06;
+        constexpr uint8_t PARK          =0x06;
         constexpr uint8_t ENABLE        =0x07;
         constexpr uint8_t DISABLE       =0x08;
         constexpr uint8_t DEBUG         =0x09;
         constexpr uint8_t MOVE_FINISHED =0x0A;
+        constexpr uint8_t START_PROCED  =0x0B;
+        constexpr uint8_t STOP_PROCED   =0x0C;
+        constexpr uint8_t RESET         =0x0D;
     };
 };
 
@@ -267,7 +275,7 @@ extern rmt_symbol_word_t single_step;
 
 #define STP_ENCTCK_PER_MM       86.921f
 #define STP_MM_PER_ENCTCK       0.0115f
-#define STP_ENCTCK_PER_USTEP    (20.48f/USTEP_MULT) //for 16ustep this is 1.28f
+#define STP_ENCTCK_PER_USTEP    (20.48f/STATIC_PARAM::USTEP_MULT) //for 16ustep this is 1.28f
 #define STP_MAX_STROKE_STEPS    3200 //arbitrary - at 16 ustep_mult this is a full rotation (47.123 mm of translation)
 
 #define STP_OSC_CORRSTA_MAX_STEPS       50
@@ -283,6 +291,7 @@ class stepper_t
 {
     SemaphoreHandle_t mutex;
     STP::stepper_state_t state;
+    STP::stepper_state_t after_reset_state;
     tmc22_t *tmc_driver;
     bool enabled;
     movement_profile_t *move_profile;
@@ -303,11 +312,21 @@ public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
     
     //high level commands
-    void pick_up();
-    void put_down();
+    void estop();
+    void eestop();
     void start_oscillations();
     void stop_oscillations();
+    void pick_up();
+    void park();
+
+    void start_procedure();
+    void stop_procedure();
+    void reset();
+    
+    //internal
     void continue_osc();
+    void move_finished_handler();
+    
 
     //mid level commands
     esp_err_t move(float distance, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
@@ -341,10 +360,12 @@ extern stepper_t *stepper;
 
 void task_com_main(void *args);
 extern QueueHandle_t task_com_queue;
+extern QueueSetHandle_t com_queueset;
 void com_init();
 
 namespace COM
 {
+    constexpr uint8_t QSIZE=4;
     namespace UART
     {
         constexpr gpio_num_t RX_PIN=GPIO_NUM_42;
@@ -368,7 +389,11 @@ namespace COM
             uint16_t crc;
         };
     };
-    
+
+    namespace NTCODE
+    {
+        constexpr uint8_t NOP=0x00;
+    };
 }
 
 class Communicator_t
@@ -391,6 +416,7 @@ class Communicator_t
 
         esp_err_t read_register(COM_PROTOCOL::REGISTER reg, uint32_t *data);
         esp_err_t write_register(COM_PROTOCOL::REGISTER reg, uint32_t *data);
+        uint8_t get_command_ntcode(uint32_t command_code);
 };
 
 extern Communicator_t* Comm;

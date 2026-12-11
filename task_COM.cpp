@@ -1,36 +1,43 @@
 #include "header.h"
 
-TaskHandle_t task_com_handle;
-QueueHandle_t task_com_queue;
+QueueSetHandle_t com_queueset;
 QueueHandle_t uart_evnt_queue;
 uint8_t temp_buff_len=64;
 Communicator_t* Comm=nullptr;
 
 void task_com_main(void *args)
 {
-    // uint8_t ntcode=0x00;
+    uint8_t ntcode=COM::NTCODE::NOP;
     uart_event_t event={};
     uint8_t temp_buff[temp_buff_len];
+    QueueSetMemberHandle_t activated_queue;
     while(true)
     {
-        // if(xQueueReceive(task_com_queue, &ntcode, portMAX_DELAY)==pdTRUE)
-        // {
-        
-        // }
-        if(xQueueReceive(uart_evnt_queue, &event, portMAX_DELAY)==pdPASS)//replace wait with zero when part of a set
+        activated_queue=xQueueSelectFromSet(com_queueset, portMAX_DELAY);
+        if(activated_queue==task_COM_queue)
         {
-            if(event.type==UART_DATA)
+            if(xQueueReceive(task_COM_queue, &ntcode, 0)==pdTRUE)
             {
-                uint8_t to_read=(event.size<temp_buff_len) ? event.size: temp_buff_len;
-                int16_t read_len=uart_read_bytes(COM::UART::PORT, temp_buff, to_read, 0);
-                if(read_len<=0) continue;
-                Comm->parse_rx_bytes(temp_buff, read_len);
+                
             }
-            else if(event.type==UART_FIFO_OVF || event.type==UART_BUFFER_FULL)
+        }
+        else if(activated_queue==uart_evnt_queue)
+        {
+            if(xQueueReceive(uart_evnt_queue, &event, 0)==pdPASS)//replace wait with zero when part of a set
             {
-                uart_flush_input(COM::UART::PORT);
-                xQueueReset(uart_evnt_queue);
-                Comm->reset_parser();
+                if(event.type==UART_DATA)
+                {
+                    uint8_t to_read=(event.size<temp_buff_len) ? event.size: temp_buff_len;
+                    int16_t read_len=uart_read_bytes(COM::UART::PORT, temp_buff, to_read, 0);
+                    if(read_len<=0) continue;
+                    Comm->parse_rx_bytes(temp_buff, read_len);
+                }
+                else if(event.type==UART_FIFO_OVF || event.type==UART_BUFFER_FULL)
+                {
+                    uart_flush_input(COM::UART::PORT);
+                    xQueueReset(uart_evnt_queue);
+                    Comm->reset_parser();
+                }
             }
         }
     }
@@ -58,6 +65,11 @@ void com_init()
 
     uart_set_rx_full_threshold(COM::UART::PORT, 32);
     uart_set_rx_timeout(COM::UART::PORT, 2);
+
+
+    com_queueset=xQueueCreateSet(COM::UART::UART_EVNT_QUEUE_LEN+COM::QSIZE);
+    xQueueAddToSet(task_COM_queue, com_queueset);
+    xQueueAddToSet(uart_evnt_queue, com_queueset);
 
     Comm=new Communicator_t(global_move_profile);
     configASSERT(Comm!=nullptr);
@@ -176,43 +188,43 @@ esp_err_t Communicator_t::read_register(COM_PROTOCOL::REGISTER reg, uint32_t *da
     {
     case REGISTER::AMPL:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_ampl());
+        *data=float_to_u32(move_profile->get_amplitude_mm());
         xSemaphoreGive(move_profile->get_mutex());
         break;
 
     case REGISTER::FREQ:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_freq());
+        *data=float_to_u32(move_profile->get_frequency_hz());
         xSemaphoreGive(move_profile->get_mutex());
         break;
 
     case REGISTER::CENTER:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_center());
+        *data=float_to_u32(move_profile->get_center_mm());
         xSemaphoreGive(move_profile->get_mutex());
         break;
 
     case REGISTER::STATUS:
-        xSemaphoreTake(stepper_controler->get_mutex(), portMAX_DELAY);
-        *data=stepper_controler->get_state();
-        xSemaphoreGive(stepper_controler->get_mutex());
+        xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+        *data=stepper->get_state();
+        xSemaphoreGive(stepper->get_mutex());
         break;
 
     case REGISTER::LLIM:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_llim());
+        *data=float_to_u32(move_profile->get_lower_limit_mm());
         xSemaphoreGive(move_profile->get_mutex());
         break;
 
     case REGISTER::ULIM:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_ulim());
+        *data=float_to_u32(move_profile->get_upper_limit_mm());
         xSemaphoreGive(move_profile->get_mutex());
         break;
     
     case REGISTER::SCREW:
         xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
-        *data=float_to_u32(movement_profile->get_screw());
+        *data=float_to_u32(move_profile->get_screw());
         xSemaphoreGive(move_profile->get_mutex());
         break;
 
@@ -231,9 +243,16 @@ esp_err_t Communicator_t::write_register(COM_PROTOCOL::REGISTER reg, uint32_t *d
     switch(reg)
     {
     case REGISTER::COMMAND:
-        xSemaphoreTake(stepper_controler->get_mutex(), portMAX_DELAY);
-        result=stepper_controler->command((COMMAND) *data);
-        xSemaphoreGive(stepper_controler->get_mutex());
+        {
+            uint8_t ntcode=this->get_command_ntcode(*data);
+            if(ntcode==STP::NTCODE::NOP) result=ESP_FAIL;
+            else
+            {   
+                if(ntcode==STP::NTCODE::ESTOP or ntcode==STP::NTCODE::EESTOP) xQueueSendToFront(task_STP_queue, &ntcode, portMAX_DELAY);
+                else xQueueSend(task_STP_queue, &ntcode, portMAX_DELAY);
+                result=ESP_OK;
+            }
+        }
         return result;
 
     case REGISTER::SERVO_0_ANG://TBD
@@ -276,4 +295,24 @@ esp_err_t Communicator_t::write_register(COM_PROTOCOL::REGISTER reg, uint32_t *d
     }
     *data=float_to_u32(float_data);
     return result;
+}
+
+uint8_t Communicator_t::get_command_ntcode(uint32_t command_code)
+{
+    using namespace COM_PROTOCOL;
+    COMMAND ns_code=(COMMAND)command_code;
+    switch(ns_code)
+    {
+    case COMMAND::EESTOP:           return STP::NTCODE::EESTOP;
+    case COMMAND::ESTOP:            return STP::NTCODE::ESTOP;
+    case COMMAND::PARK:             return STP::NTCODE::PARK;
+    case COMMAND::PICK_UP:          return STP::NTCODE::PICK_UP;
+    case COMMAND::START_OSC:        return STP::NTCODE::START_OSC;
+    case COMMAND::STOP_OSC:         return STP::NTCODE::STOP_OSC;
+    case COMMAND::START_PROCEDURE:  return STP::NTCODE::START_PROCED;
+    case COMMAND::STOP_PROCEDURE:   return STP::NTCODE::STOP_PROCED;
+    case COMMAND::RESET:            return STP::NTCODE::RESET;
+    
+    default: return STP::NTCODE::NOP;
+    }
 }

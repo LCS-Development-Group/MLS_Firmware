@@ -1,8 +1,11 @@
 #include "header.h"
 
-TaskHandle_t task_STEP_handle;
-TaskHandle_t task_INT_handle;
+TaskHandle_t task_STP_handle;
+TaskHandle_t task_COM_handle;
 TaskHandle_t task_LOG_handle;
+
+QueueHandle_t task_STP_queue;
+QueueHandle_t task_COM_queue;
 
 
 #if DEBUG_GATHER_ENC_DATA
@@ -24,22 +27,21 @@ extern "C" void app_main(void)
 {
     ESP_ERROR_CHECK(i2cdev_init());
 
+    task_STP_queue=xQueueCreate(STP::QSIZE, sizeof(uint8_t));
+    configASSERT(task_STP_queue!=NULL);
+
+    task_COM_queue=xQueueCreate(COM::QSIZE, sizeof(uint8_t));
+    configASSERT(task_COM_queue!=NULL);
+
     encoder_init();
     stepper_init();
-    interface_init();
-
-    
 
     #if DEBUG_GATHER_ENC_DATA
     log_queue=xQueueCreate(32, sizeof(int32_t));
     if(xTaskCreate(task_log, "LG", 4096, NULL, 1, &task_LOG_handle)!=pdPASS)
         CRIT_ERROR("MAIN", "task_logger creation error");
     #endif
-
-    if(xTaskCreate(task_stepper, "STP", 8192, NULL, 1, &task_STEP_handle)!=pdPASS)
-        CRIT_ERROR("MAIN", "task_stepper creation error");
-
-    if(xTaskCreate(task_interface, "IC", 4096, NULL, 1, &task_INT_handle)!=pdPASS)
-        CRIT_ERROR("MAIN", "task_interface creation error");
-
+    
+    configASSERT(xTaskCreate(task_stp_main, "STP", 8192, NULL, 1, &task_STP_handle)!=pdPASS);
+    configASSERT(xTaskCreate(task_com_main, "COM", 8192, NULL, 2, &task_COM_handle)!=pdPASS);
 }

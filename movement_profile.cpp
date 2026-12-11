@@ -66,7 +66,7 @@ void movement_profile_t::adjust_default_settings()
 
 esp_err_t movement_profile_t::set_freq(float *val)
 {
-    if(*val>STP_OSC_MAX_FREQ_HZ || *val<STP_OSC_MIN_FREQ_HZ)
+    if(*val>DYNAMIC_PARAM::MAX_FREQ_HZ || *val<DYNAMIC_PARAM::MIN_FREQ_HZ)
     {
         *val=frequency_hz;
         return ESP_FAIL;
@@ -78,8 +78,8 @@ esp_err_t movement_profile_t::set_freq(float *val)
 
 esp_err_t movement_profile_t::set_ampl(float *val)
 {
-    if(*val>STP_OSC_MAX_AMPL_MM ||
-    *val<STP_OSC_MIN_AMPL_MM ||
+    if(*val>DYNAMIC_PARAM::MAX_AMPL_MM ||
+    *val<DYNAMIC_PARAM::MIN_AMPL_MM ||
     (center_mm+*val/2)>get_abs_upper_limit_mm() ||
     (center_mm-*val/2)<lower_limit_mm)
     {

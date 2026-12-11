@@ -28,7 +28,7 @@ tmc22_t::tmc22_t(uint8_t _addr, uart_port_t _port, gpio_num_t _rx_pin, gpio_num_
 esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
 {
     esp_err_t err=ESP_OK;
-    #if TMC::CONFIRM_WRITE
+    #if TMC_CONFIRM_WRITE
         uint32_t data_pre=0xFU;
         err=read_register(TMC::REG::IFCNT, &data_pre);
         if(err!=ESP_OK) return err;
@@ -57,7 +57,7 @@ esp_err_t tmc22_t::write_register(uint8_t reg, uint32_t data)
     uint8_t len=uart_read_bytes(port, frame, sizeof(frame), pdMS_TO_TICKS(50));
     if(len!=sizeof(frame)) return ESP_ERR_TIMEOUT;
 
-    #if TMC::CONFIRM_WRITE
+    #if TMC_CONFIRM_WRITE
         uint32_t data_post=0xFU;
         err=read_register(TMC::REG::IFCNT, &data_post);
         if(err!=ESP_OK) return err;

@@ -2,6 +2,7 @@
 
 QueueSetHandle_t com_queueset;
 QueueHandle_t uart_evnt_queue;
+QueueHandle_t com_tx_queue;
 uint8_t temp_buff_len=64;
 Communicator_t* Comm=nullptr;
 
@@ -11,17 +12,11 @@ void task_com_main(void *args)
     uart_event_t event={};
     uint8_t temp_buff[temp_buff_len];
     QueueSetMemberHandle_t activated_queue;
+    COM::unprompted_frame_pack tx_frame;
     while(true)
     {
         activated_queue=xQueueSelectFromSet(com_queueset, portMAX_DELAY);
-        if(activated_queue==task_COM_queue)
-        {
-            if(xQueueReceive(task_COM_queue, &ntcode, 0)==pdTRUE)
-            {
-                
-            }
-        }
-        else if(activated_queue==uart_evnt_queue)
+        if(activated_queue==uart_evnt_queue)
         {
             if(xQueueReceive(uart_evnt_queue, &event, 0)==pdPASS)//replace wait with zero when part of a set
             {
@@ -38,6 +33,20 @@ void task_com_main(void *args)
                     xQueueReset(uart_evnt_queue);
                     Comm->reset_parser();
                 }
+            }
+        }
+        else if(activated_queue==com_tx_queue)
+        {
+            if(xQueueReceive(com_tx_queue, &tx_frame, 0)==pdTRUE)
+            {
+                Comm->send_frame_unpromted(tx_frame);
+            }
+        }
+        else if(activated_queue==task_COM_queue)
+        {
+            if(xQueueReceive(task_COM_queue, &ntcode, 0)==pdTRUE)
+            {
+                
             }
         }
     }
@@ -66,10 +75,13 @@ void com_init()
     uart_set_rx_full_threshold(COM::UART::PORT, 32);
     uart_set_rx_timeout(COM::UART::PORT, 2);
 
+    com_tx_queue=xQueueCreate(COM::TX_QSIZE, sizeof(COM::unprompted_frame_pack));
+    configASSERT(com_tx_queue!=NULL);
 
-    com_queueset=xQueueCreateSet(COM::UART::UART_EVNT_QUEUE_LEN+COM::QSIZE);
+    com_queueset=xQueueCreateSet(COM::UART::UART_EVNT_QUEUE_LEN+COM::QSIZE+COM::TX_QSIZE);
     xQueueAddToSet(task_COM_queue, com_queueset);
     xQueueAddToSet(uart_evnt_queue, com_queueset);
+    xQueueAddToSet(com_tx_queue, com_queueset);
 
     Comm=new Communicator_t(global_move_profile);
     configASSERT(Comm!=nullptr);
@@ -78,6 +90,7 @@ void com_init()
 Communicator_t::Communicator_t(movement_profile_t * _move_profile):move_profile(_move_profile)
 {
     loading_frame_idx=0;
+    next_unprompted_tid=COM_PROTOCOL::PROMPTED_TID_RANGE+1;
 }
 
 void Communicator_t::parse_rx_bytes(const uint8_t* data, uint8_t len)
@@ -206,7 +219,7 @@ esp_err_t Communicator_t::read_register(COM_PROTOCOL::REGISTER reg, uint32_t *da
 
     case REGISTER::STATUS:
         xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
-        *data=stepper->get_state();
+        *data=state_to_code(stepper->get_state());
         xSemaphoreGive(stepper->get_mutex());
         break;
 
@@ -315,4 +328,55 @@ uint8_t Communicator_t::get_command_ntcode(uint32_t command_code)
     
     default: return STP::NTCODE::NOP;
     }
+}
+
+void Communicator_t::send_frame_unpromted(COM::unprompted_frame_pack frame_pack)
+{
+    uint8_t tid=next_unprompted_tid;
+    next_unprompted_tid++;
+    if(next_unprompted_tid<=COM_PROTOCOL::PROMPTED_TID_RANGE) next_unprompted_tid=COM_PROTOCOL::PROMPTED_TID_RANGE+1;
+    this->send_frame(tid, frame_pack.opcode, frame_pack.reg, frame_pack.data);
+}
+
+void schedule_state_message(STP::stepper_state_t state)
+{
+    COM::unprompted_frame_pack frame;
+    frame.opcode=COM_PROTOCOL::OPCODE::UNPROMPTED;
+    frame.data=state_to_code(state);
+    frame.reg=COM_PROTOCOL::REGISTER::STATUS;
+    xQueueSend(com_tx_queue, &frame, portMAX_DELAY);
+}
+
+uint32_t state_to_code(STP::stepper_state_t state)
+{
+    switch(state)
+    {
+        case STP::stepper_state_t::IDLE: return (uint32_t)COM_PROTOCOL::STATE_CODE::IDLE;
+        case STP::stepper_state_t::OSCILATING: return (uint32_t)COM_PROTOCOL::STATE_CODE::OSCILATING;
+        case STP::stepper_state_t::OSC_START: return (uint32_t)COM_PROTOCOL::STATE_CODE::OSC_START;
+        case STP::stepper_state_t::POSITIONING: return (uint32_t)COM_PROTOCOL::STATE_CODE::POSITIONING;
+        case STP::stepper_state_t::PARKING: return (uint32_t)COM_PROTOCOL::STATE_CODE::PARKING;
+        case STP::stepper_state_t::PARKED: return (uint32_t)COM_PROTOCOL::STATE_CODE::PARKED;
+        case STP::stepper_state_t::FAULT: return (uint32_t)COM_PROTOCOL::STATE_CODE::FAULT;
+    };
+    return (uint32_t)COM_PROTOCOL::STATE_CODE::UNKNOWN;
+}
+
+int32_t distance_to_uSteps(float distance_mm)
+{
+    if(distance_mm<=0.0f) distance_mm*=(-1);
+    return (uint32_t)(distance_mm*STATIC_PARAM::USTEPS_PER_MM+0.5f);
+}
+
+uint16_t frequency_to_step_time_us(float frequency_hz, uint32_t steps_per_period)
+{
+    uint16_t step_time_us=0;
+    if(frequency_hz>0.0f && steps_per_period>0)
+    {
+        float step_time_us_float=1000000.0f/(frequency_hz*(float)steps_per_period);
+        step_time_us=(uint16_t)(step_time_us_float+0.5f);
+        
+    }
+    if(step_time_us<2) step_time_us=2;
+    return step_time_us;
 }

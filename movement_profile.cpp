@@ -6,6 +6,8 @@ float _center, float _lower_limit, float _upper_limit)
 :frequency_hz(_frequency), amplitude_mm(_amplitude), center_mm(_center), 
 lower_limit_mm(_lower_limit), upper_limit_mm(_upper_limit)
 {
+    screw_mm=18.0f;//debug
+
     mutex=xSemaphoreCreateMutex();
     if(mutex==NULL) CRIT_ERROR("MProfile", "mutex creation error");
 

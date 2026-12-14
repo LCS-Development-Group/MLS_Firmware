@@ -70,16 +70,15 @@ void task_stp_main(void *args)
                 break;
                 
             case STP::NTCODE::ENABLE:
-                stepper->set_enabled(true);
-                // stepper->reset_absolute_pos_accumulator();
+                stepper->enable();
                 break;
                 
             case STP::NTCODE::DISABLE:
-                stepper->set_enabled(false);
+                stepper->disable();
                 break;
 
             case STP::NTCODE::DEBUG:
-                stepper->move(10.0f, DIR_FORWARD, 1000);
+                // stepper->move(10.0f, DIR_FORWARD, 1000);
                 break;
                 
             default:
@@ -192,26 +191,26 @@ void stepper_t::move_finished_handler()
         {uint8_t retval=correct_move_to();
             if(retval<2)
             {
-                state=STP::stepper_state_t::OSCILATING;
+                set_state(STP::stepper_state_t::OSCILATING);
                 continue_osc();   
             }
             else if(retval==2)
             {
                 //fail
-                state=STP::stepper_state_t::IDLE;
+                set_state(STP::stepper_state_t::IDLE);
             }}
             break;
 
         case STP::stepper_state_t::POSITIONING:
             if(correct_move_to()<STP_MOVETO_CORR_RETVAL_CONTINUE)
-                state=STP::stepper_state_t::IDLE;
+                set_state(STP::stepper_state_t::IDLE);
             break;
 
         case STP::stepper_state_t::PARKING:
-            if(stepper->correct_move_to()<STP_MOVETO_CORR_RETVAL_CONTINUE)
+            if(this->correct_move_to()<STP_MOVETO_CORR_RETVAL_CONTINUE)
             {
-                state=STP::stepper_state_t::PARKED;
-                stepper->set_enabled(false);
+                set_state(STP::stepper_state_t::PARKED);
+                this->set_enabled(false);
             }
             break;
 
@@ -231,21 +230,21 @@ void stepper_t::estop()
 {
     rmt_disable(rmt_tx);
     after_reset_state=STP::stepper_state_t::IDLE;
-    state=STP::stepper_state_t::FAULT;
+    set_state(STP::stepper_state_t::FAULT);
 }
 
 void stepper_t::reset()
 {
     if(state!=STP::stepper_state_t::FAULT) return;
     rmt_enable(rmt_tx);
-    state=after_reset_state;
+    set_state(after_reset_state);
 }
 
 void stepper_t::pick_up()
 {
     if(state!=STP::stepper_state_t::PARKED) return;//reject if not at parked position
-    this->state=STP::stepper_state_t::POSITIONING;
-    stepper->set_enabled(true);
+    this->set_state(STP::stepper_state_t::POSITIONING);
+    this->set_enabled(true);
     this->reset_absolute_pos_accumulator();
 
     xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
@@ -257,7 +256,7 @@ void stepper_t::pick_up()
 void stepper_t::park()
 {
     if(state!=STP::stepper_state_t::IDLE) return;//reject if not at IDLE position
-    this->state=STP::stepper_state_t::PARKING;
+    this->set_state(STP::stepper_state_t::PARKING);
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     float destination_mm=move_profile->get_screw();
@@ -268,7 +267,7 @@ void stepper_t::park()
 void stepper_t::start_oscillations()
 {
     if(state!=STP::stepper_state_t::IDLE) return;
-    state=STP::stepper_state_t::OSC_START;
+    set_state(STP::stepper_state_t::OSC_START);
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
 
@@ -280,7 +279,7 @@ void stepper_t::start_oscillations()
 
     xSemaphoreGive(move_profile->get_mutex());
 
-    if(move_to((float)(first_full_stroke->abs_peak_enctck)*STP_MM_PER_ENCTCK)!=ESP_OK) state=STP::stepper_state_t::IDLE;
+    if(move_to((float)(first_full_stroke->abs_peak_enctck)*STP_MM_PER_ENCTCK)!=ESP_OK) set_state(STP::stepper_state_t::IDLE);
 }
 
 void stepper_t::stop_oscillations()
@@ -306,7 +305,7 @@ void stepper_t::continue_osc()
 {
     if(update_absolute_position_enctck()!=ESP_OK)
     {
-        state=STP::stepper_state_t::IDLE;
+        set_state(STP::stepper_state_t::IDLE);
         return;
     }
 
@@ -323,7 +322,7 @@ void stepper_t::continue_osc()
             move_profile->reset_stroke_idx();
 
             //move to default position
-            state=STP::stepper_state_t::POSITIONING;
+            set_state(STP::stepper_state_t::POSITIONING);
             float center=move_profile->get_center_mm();
             xSemaphoreGive(move_profile->get_mutex());
 
@@ -345,7 +344,7 @@ void stepper_t::continue_osc()
             float new_peak=(float)(stroke1->abs_peak_enctck)/STP_ENCTCK_PER_MM;
             xSemaphoreGive(move_profile->get_mutex());
             
-            state=STP::stepper_state_t::OSC_START;
+            set_state(STP::stepper_state_t::OSC_START);
             move_profile->set_stroke_idx(1);
             move_to(new_peak);
             return;
@@ -413,13 +412,13 @@ void stepper_t::continue_osc()
 
     if(steps_to_target<1 || steps_to_target>STP_MAX_STROKE_STEPS) 
     {
-        state=STP::stepper_state_t::IDLE;
+        set_state(STP::stepper_state_t::IDLE);
         ESP_LOGW("OSC", "Step_error %d", steps_to_target);
         return;
     }
 
     if(execute_move((uint32_t)steps_to_target, next_stroke->direction, next_stroke->total_time_us)!=ESP_OK)
-        state=STP::stepper_state_t::IDLE;
+        set_state(STP::stepper_state_t::IDLE);
 }    
 
 esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
@@ -545,8 +544,13 @@ void stepper_t::set_enabled(bool _enabled)
 
 void stepper_t::set_direction(direction_t direction)
 {
-    if(direction==DIR_FORWARD) gpio_set_level(TMC::GPIOS::DIR, 1);
-    else gpio_set_level(TMC::GPIOS::DIR, 0);
+    #if SETTING_MOTOR_REVERSE
+        if(direction==DIR_FORWARD) gpio_set_level(TMC::GPIOS::DIR, 1);
+        else gpio_set_level(TMC::GPIOS::DIR, 0);
+    #else
+        if(direction==DIR_FORWARD) gpio_set_level(TMC::GPIOS::DIR, 0);
+        else gpio_set_level(TMC::GPIOS::DIR, 1);
+    #endif
 
     esp_rom_delay_us(1);//safety
 }
@@ -580,3 +584,24 @@ esp_err_t stepper_t::update_absolute_position_enctck()
     return ESP_OK;
 }
 
+void stepper_t::enable()
+{
+    this->set_enabled(true);
+    this->reset_absolute_pos_accumulator();
+}
+
+void stepper_t::disable()
+{
+    this->set_enabled(false);
+}
+
+void stepper_t::set_state(STP::stepper_state_t new_state)
+{
+    if(state!=new_state)
+    {
+        // ESP_LOGI("State", "%d->%d", state, new_state);
+        state=new_state;
+        schedule_state_message(new_state);
+        
+    }
+}

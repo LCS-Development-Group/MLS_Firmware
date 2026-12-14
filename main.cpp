@@ -35,6 +35,7 @@ extern "C" void app_main(void)
 
     encoder_init();
     stepper_init();
+    com_init();
 
     #if DEBUG_GATHER_ENC_DATA
     log_queue=xQueueCreate(32, sizeof(int32_t));
@@ -42,6 +43,6 @@ extern "C" void app_main(void)
         CRIT_ERROR("MAIN", "task_logger creation error");
     #endif
     
-    configASSERT(xTaskCreate(task_stp_main, "STP", 8192, NULL, 1, &task_STP_handle)!=pdPASS);
-    configASSERT(xTaskCreate(task_com_main, "COM", 8192, NULL, 2, &task_COM_handle)!=pdPASS);
+    configASSERT(xTaskCreate(task_stp_main, "STP", 8192, NULL, 1, &task_STP_handle)==pdPASS);
+    configASSERT(xTaskCreate(task_com_main, "COM", 8192, NULL, 2, &task_COM_handle)==pdPASS);
 }

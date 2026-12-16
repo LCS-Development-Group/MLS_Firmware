@@ -153,13 +153,8 @@ esp_err_t tmc22_t::configure()
         (1UL<<7); //mstep_REG::select
     err=write_register(TMC::REG::GCONF, value);
     if(err!=ESP_OK) return err;
-    
-    /*Motor current*/
-    value=
-        (TMC::SETTINGS::CURRENT_HOLD<<0)|  //IHOLD
-        (TMC::SETTINGS::CURRENT_RUN<<8)|   //RUN
-        (TMC::SETTINGS::HOLDDELAY<<16);    //IHOLDDELAY
-    err=write_register(TMC::REG::CURRENT, value);
+
+    err=write_register(TMC::REG::TPWMTHRS, 0U);
     if(err!=ESP_OK) return err;
 
     /*CHOPCONF*/
@@ -169,8 +164,61 @@ esp_err_t tmc22_t::configure()
     value|=(TMC::SETTINGS::MRES_INTERP256<<28);
     err=write_register(TMC::REG::CHOPCONF, value);
     if(err!=ESP_OK) return err;
+
+    return set_normal_param();
+}
+
+esp_err_t tmc22_t::set_current(uint32_t ihold, uint32_t irun, uint32_t iholddelay)
+{
+    return write_register(TMC::REG::CURRENT, (ihold<<0)|(irun<<8)|(iholddelay<<16));
+}
+
+esp_err_t tmc22_t::set_normal_param()
+{
+    esp_err_t err=set_current(
+        TMC::SETTINGS::NORMAL::CURRENT_HOLD,
+        TMC::SETTINGS::NORMAL::CURRENT_RUN,
+        TMC::SETTINGS::HOLDDELAY);
+    if(err!=ESP_OK) return err;
+
+    err=write_register(TMC::REG::TCOOLTHRS, TMC::SETTINGS::NORMAL::TCOOLTHRS);
+    if(err!=ESP_OK) return err;
+
+    return write_register(TMC::REG::SGTHRS, TMC::SETTINGS::NORMAL::SGTHRS);
+}
+
+esp_err_t tmc22_t::set_calibration_param()
+{
+    esp_err_t err=set_current(
+        TMC::SETTINGS::CALIB::CURRENT_HOLD,
+        TMC::SETTINGS::CALIB::CURRENT_RUN,
+        TMC::SETTINGS::HOLDDELAY);
+    if(err!=ESP_OK) return err;
+
+    err=write_register(TMC::REG::TCOOLTHRS, TMC::SETTINGS::CALIB::TCOOLTHRS);
+    if(err!=ESP_OK) return err;
+
+    return write_register(TMC::REG::SGTHRS, TMC::SETTINGS::CALIB::SGTHRS);
+}
+
+esp_err_t tmc22_t::benchtest_read_sg_result(uint16_t *sg_result)
+{
+    uint32_t raw=0;
+    esp_err_t err=read_register(TMC::REG::SG_RESULT, &raw);
+    if(err!=ESP_OK) return err;
+    *sg_result=(uint16_t)(raw&0x3FFU);
     return ESP_OK;
 }
+
+esp_err_t tmc22_t::benchtest_read_tstep(uint32_t *tstep)
+{
+    uint32_t raw=0;
+    esp_err_t err=read_register(TMC::REG::TSTEP, &raw);
+    if(err!=ESP_OK) return err;
+    *tstep=raw&0xFFFFFU;
+    return ESP_OK;
+}
+
 
 uint32_t tmc22_t::calc_ustep_config(uint16_t ustep)
 {

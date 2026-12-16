@@ -40,6 +40,7 @@ extern QueueHandle_t task_COM_queue;
 #define DEBUG_AS56_MISSING_FAIL     false
 #define DEBUG_TMC22_MISSING_FAIL    false
 #define SETTING_MOTOR_REVERSE       false
+#define DEBUG_TMC_SG_MONITOR        true
 
 /*TMC2209 stepper motor driver*/
 //https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
@@ -71,11 +72,24 @@ namespace TMC
     };
     namespace SETTINGS
     {
-        constexpr uint32_t CURRENT_HOLD         =8U; //0.788A
-        constexpr uint32_t CURRENT_RUN          =12U; //1.138A
         constexpr uint32_t HOLDDELAY            =15U; //0-15
         constexpr uint32_t CHOPCONF_DEF         =0x10000053;            
         constexpr uint32_t MRES_INTERP256       =1U; //interpolate to 256 usteps on top of MRES
+
+        namespace NORMAL
+        {
+            constexpr uint32_t CURRENT_HOLD         =8U; //0.788A
+            constexpr uint32_t CURRENT_RUN          =12U; //1.138A
+            constexpr uint32_t TCOOLTHRS            =0U;
+            constexpr uint32_t SGTHRS               =0U;
+        };
+        namespace CALIB
+        {
+            constexpr uint32_t CURRENT_HOLD         =8U;
+            constexpr uint32_t CURRENT_RUN          =14U;
+            constexpr uint32_t TCOOLTHRS            =4000U;
+            constexpr uint32_t SGTHRS               =15U;
+        };
     };
     namespace REG
     {
@@ -83,6 +97,11 @@ namespace TMC
         constexpr uint8_t IFCNT     =0x02; //write counter
         constexpr uint8_t DEBUG     =0x06;
         constexpr uint8_t CURRENT   =0x10;
+        constexpr uint8_t TSTEP     =0x12;
+        constexpr uint8_t TPWMTHRS  =0x13;
+        constexpr uint8_t TCOOLTHRS =0x14;
+        constexpr uint8_t SGTHRS    =0x40;
+        constexpr uint8_t SG_RESULT =0x41;
         constexpr uint8_t CHOPCONF  =0x6C;
     };
 };
@@ -101,9 +120,14 @@ public:
     esp_err_t read_register(uint8_t reg, uint32_t *data);
 
     esp_err_t configure();
+    esp_err_t set_normal_param();
+    esp_err_t set_calibration_param();
+    esp_err_t benchtest_read_sg_result(uint16_t *sg_result);//bench
+    esp_err_t benchtest_read_tstep(uint32_t *tstep);//bench
     uint8_t get_addr() const {return addr;}
 
     private:
+    esp_err_t set_current(uint32_t ihold, uint32_t irun, uint32_t iholddelay);
     uint32_t calc_ustep_config(uint16_t ustep);
 
 
@@ -123,6 +147,10 @@ namespace STATIC_PARAM
     constexpr float PINION_CIRC         =47.123f;
     constexpr uint8_t FULLSTEPS_PER_ROT =200;
     constexpr float USTEPS_PER_MM       =4.244f*USTEP_MULT;
+
+    constexpr float ENCTCK_PER_MM           =86.921f;
+    constexpr float MM_PER_ENCTCK           =0.0115f;
+    constexpr float ENCTCK_PER_USTEP        =(20.48f/STATIC_PARAM::USTEP_MULT); //for 16ustep this is 1.28f
 };
 
 namespace DYNAMIC_PARAM
@@ -230,7 +258,8 @@ namespace STP
         POSITIONING,
         PARKING,
         PARKED,
-        FAULT
+        FAULT,
+        CALIBRATION,
     };
     namespace NTCODE
     {
@@ -248,6 +277,25 @@ namespace STP
         constexpr uint8_t START_PROCED  =0x0B;
         constexpr uint8_t STOP_PROCED   =0x0C;
         constexpr uint8_t RESET         =0x0D;
+        constexpr uint8_t STALL_DETECT  =0x0E;
+    };
+    namespace MOVE
+    {
+        //osc static correct
+        constexpr uint8_t CORRSTA_MAX_STEPS     =50;
+        constexpr uint8_t CORRSTA_THR_STEPS     =5;
+        constexpr uint8_t CORRSTA_THR_PERIODS   =5;
+        constexpr uint8_t CORRSTA_CRMNT_STEPS   =5;
+
+        constexpr uint8_t CORR_MAX_RETRY            =3;
+        constexpr float CORR_POS_TOLERANACE_MM      =0.05f;
+        constexpr float SPEED_MMPSEC                =5.0f;
+        constexpr uint8_t RETVAL_CONTINUE           =3;
+        constexpr uint16_t MAX_STROKE_STEPS     =3200; //arbitrary - at 16 ustep_mult this is a full rotation (47.123 mm of translation)
+
+        constexpr float CAL_MAX_DIST_MM         =26.0f; //more than actual stage length
+        constexpr float CAL_SPEED_MMPSEC        =10.0f;
+        constexpr uint8_t CAL_BLANKING_MS       =60;
     };
 };
 
@@ -257,21 +305,6 @@ extern rmt_encoder_handle_t copy_encoder;
 extern rmt_copy_encoder_config_t copy_encoder_config;
 
 extern rmt_symbol_word_t single_step;
-
-#define STP_ENCTCK_PER_MM       86.921f
-#define STP_MM_PER_ENCTCK       0.0115f
-#define STP_ENCTCK_PER_USTEP    (20.48f/STATIC_PARAM::USTEP_MULT) //for 16ustep this is 1.28f
-#define STP_MAX_STROKE_STEPS    3200 //arbitrary - at 16 ustep_mult this is a full rotation (47.123 mm of translation)
-
-#define STP_OSC_CORRSTA_MAX_STEPS       50
-#define STP_OSC_CORRSTA_THR_STEPS       5
-#define STP_OSC_CORRSTA_THR_PERIODS     5
-#define STP_OSC_CORRSTA_CRMNT_STEPS     5
-
-#define STP_MOVETO_CORR_MAX_RETRY           3
-#define STP_MOVETO_CORR_POS_TOLERANACE_MM   0.05f
-#define STP_MOVETO_DEF_SPEED_MMPSEC         5.0f
-#define STP_MOVETO_CORR_RETVAL_CONTINUE     3
 class stepper_t
 {
     SemaphoreHandle_t mutex;
@@ -291,7 +324,7 @@ class stepper_t
     uint16_t moveto_corr_last_step_time;
     bool skip_stroke_eval;
 
-    rmt_symbol_word_t stroke_buffer[STP_MAX_STROKE_STEPS]; //holds the acceleration ramp
+    rmt_symbol_word_t stroke_buffer[STP::MOVE::MAX_STROKE_STEPS]; //holds the acceleration ramp
     rmt_symbol_word_t stroke_steady;
 public:
     stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc);
@@ -314,20 +347,28 @@ public:
     bool                    get_enabled() const {return enabled;}
     SemaphoreHandle_t       get_mutex() const {return mutex;}
     STP::stepper_state_t    get_state() const {return state;}
-    float                   get_current_pos_mm() const {return (float)absolute_enctck*STP_MM_PER_ENCTCK;}
+    float                   get_current_pos_mm() const {return (float)absolute_enctck*STATIC_PARAM::MM_PER_ENCTCK;}
     int32_t                 get_absolute_enctck() const {return absolute_enctck;}
     uint16_t                get_last_raw_enctck() const {return last_raw_enctck;}
 
     //internal callbacks
     void continue_osc();
     void move_finished_handler();
+    void stall_detected_handler();
+
+    #if DEBUG_TMC_SG_MONITOR
+    esp_err_t debug_poll_calib(uint16_t *sg_result, uint32_t *tstep);
+    #endif
 
 private:
     esp_err_t move(float distance, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time=nullptr);
-    esp_err_t move_to(float destination_mm, float speed_mmpsec=STP_MOVETO_DEF_SPEED_MMPSEC);
+    esp_err_t move_to(float destination_mm, float speed_mmpsec=STP::MOVE::SPEED_MMPSEC);
+    esp_err_t move_constant(float distance, direction_t direction, float speed_mmpsec);
     void set_enabled(bool enabled);
     void set_direction(direction_t direction);
     uint8_t correct_move_to();
+
+    void set_stall_intr_enabled(bool _enabled);
 
     void reset_absolute_pos_accumulator();
     esp_err_t update_absolute_position_enctck();

@@ -76,5 +76,6 @@ namespace COM_PROTOCOL
         PARKING     =0xCA05,
         PARKED      =0xCA06,
         FAULT       =0xCA07,
+        CALIBRATION =0xCA08,
     };
 }

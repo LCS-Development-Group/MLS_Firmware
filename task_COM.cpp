@@ -358,6 +358,7 @@ uint32_t state_to_code(STP::stepper_state_t state)
         case STP::stepper_state_t::PARKING: return (uint32_t)COM_PROTOCOL::STATE_CODE::PARKING;
         case STP::stepper_state_t::PARKED: return (uint32_t)COM_PROTOCOL::STATE_CODE::PARKED;
         case STP::stepper_state_t::FAULT: return (uint32_t)COM_PROTOCOL::STATE_CODE::FAULT;
+        case STP::stepper_state_t::CALIBRATION: return (uint32_t)COM_PROTOCOL::STATE_CODE::CALIBRATION;
     };
     return (uint32_t)COM_PROTOCOL::STATE_CODE::UNKNOWN;
 }

@@ -10,6 +10,16 @@ extern "C" bool IRAM_ATTR rmt_tx_done_cb(rmt_channel_handle_t tx_chan, const rmt
     return high_task_wakeup==pdTRUE;
 }
 
+//diag pin callback
+extern "C" void IRAM_ATTR diag_isr_handler(void *args)
+{
+    gpio_intr_disable(TMC::GPIOS::DIAG);
+    BaseType_t high_task_wakeup=pdFALSE;
+    uint8_t sendval=STP::NTCODE::STALL_DETECT;
+    xQueueSendToFrontFromISR(task_STP_queue, &sendval, &high_task_wakeup);
+    if(high_task_wakeup==pdTRUE) portYIELD_FROM_ISR();
+}
+
 rmt_channel_handle_t rmt_tx=NULL;
 rmt_tx_channel_config_t rmt_cfg={};
 rmt_encoder_handle_t copy_encoder=NULL;
@@ -80,6 +90,10 @@ void task_stp_main(void *args)
             case STP::NTCODE::DEBUG:
                 // stepper->move(10.0f, DIR_FORWARD, 1000);
                 break;
+
+            case STP::NTCODE::STALL_DETECT:
+                stepper->stall_detected_handler();
+                break;
                 
             default:
                 break;
@@ -105,6 +119,17 @@ void stepper_init()
     ESP_ERROR_CHECK(gpio_set_level(TMC::GPIOS::EN, !TMC::GPIOS::ENABLED_LVL));
     ESP_ERROR_CHECK(gpio_set_level(TMC::GPIOS::DIR, 0));
 
+    gpio_config_t in_gpio_conf={
+        .pin_bit_mask=(1ULL<<TMC::GPIOS::DIAG),
+        .mode=GPIO_MODE_INPUT,
+        .pull_up_en=GPIO_PULLUP_DISABLE,
+        .pull_down_en=GPIO_PULLDOWN_ENABLE,
+        .intr_type=GPIO_INTR_HIGH_LEVEL
+    };
+    ESP_ERROR_CHECK(gpio_config(&in_gpio_conf));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(TMC::GPIOS::DIAG, diag_isr_handler, NULL));
+    ESP_ERROR_CHECK(gpio_intr_disable(TMC::GPIOS::DIAG));
 
     //rmt channel config
     rmt_cfg.gpio_num=TMC::GPIOS::STEP;
@@ -144,7 +169,7 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     
     reset_absolute_pos_accumulator();
 
-    for(uint16_t i=0; i<STP_MAX_STROKE_STEPS; i++)
+    for(uint16_t i=0; i<STP::MOVE::MAX_STROKE_STEPS; i++)
     {
         stroke_buffer[i].duration0=1;
         stroke_buffer[i].duration1=1;
@@ -159,7 +184,7 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     };
 
     mutex=xSemaphoreCreateMutex();
-    if(mutex==NULL) CRIT_ERROR("STEP", "Mutex creation error");
+    configASSERT(mutex!=NULL);
 
     set_enabled(false);
     skip_stroke_eval=false;
@@ -167,7 +192,6 @@ stepper_t::stepper_t(movement_profile_t *_move_profile, i2c_dev_t* _enc):move_pr
     tmc_driver=new tmc22_t(TMC::UART::ADDR, TMC::UART::PORT, TMC::GPIOS::RX, TMC::GPIOS::TX);
     if(tmc_driver==nullptr) CRIT_ERROR("TMC", "instance creation error");
     
-
     esp_err_t err=tmc_driver->configure();
     #if DEBUG_TMC22_MISSING_FAIL
         ESP_ERROR_CHECK(err);
@@ -202,17 +226,24 @@ void stepper_t::move_finished_handler()
             break;
 
         case STP::stepper_state_t::POSITIONING:
-            if(correct_move_to()<STP_MOVETO_CORR_RETVAL_CONTINUE)
+            if(correct_move_to()<STP::MOVE::RETVAL_CONTINUE)
                 set_state(STP::stepper_state_t::IDLE);
             break;
 
         case STP::stepper_state_t::PARKING:
-            if(this->correct_move_to()<STP_MOVETO_CORR_RETVAL_CONTINUE)
+            if(this->correct_move_to()<STP::MOVE::RETVAL_CONTINUE)
             {
                 set_state(STP::stepper_state_t::PARKED);
                 this->set_enabled(false);
             }
             break;
+        case STP::stepper_state_t::CALIBRATION:
+            set_stall_intr_enabled(false);
+            tmc_driver->set_normal_param();
+            after_reset_state=STP::stepper_state_t::IDLE;
+            set_state(STP::stepper_state_t::FAULT);
+            break;
+
 
         default:
             break;
@@ -228,7 +259,9 @@ void stepper_t::eestop()
 
 void stepper_t::estop()
 {
+    set_stall_intr_enabled(false);
     rmt_disable(rmt_tx);
+    tmc_driver->set_normal_param();
     after_reset_state=STP::stepper_state_t::IDLE;
     set_state(STP::stepper_state_t::FAULT);
 }
@@ -243,14 +276,44 @@ void stepper_t::reset()
 void stepper_t::pick_up()
 {
     if(state!=STP::stepper_state_t::PARKED) return;//reject if not at parked position
-    this->set_state(STP::stepper_state_t::POSITIONING);
+    this->set_state(STP::stepper_state_t::CALIBRATION);
     this->set_enabled(true);
-    this->reset_absolute_pos_accumulator();
 
-    xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
-    float destination_mm=global_move_profile->get_center_mm();
-    xSemaphoreGive(global_move_profile->get_mutex());
-    move_to(destination_mm);
+    if(tmc_driver->set_calibration_param()!=ESP_OK)
+    {
+        this->set_enabled(false);
+        after_reset_state=STP::stepper_state_t::PARKED;
+        set_state(STP::stepper_state_t::FAULT);
+        return;
+    }
+
+    if(as56_get_raw_angle(enc, &last_raw_enctck)!=ESP_OK)
+    {
+        tmc_driver->set_normal_param();
+        after_reset_state=STP::stepper_state_t::PARKED;
+        this->set_enabled(false);
+        this->set_state(STP::stepper_state_t::FAULT);
+        return;
+    }
+    absolute_enctck=0;
+
+    if(move_constant(STP::MOVE::CAL_MAX_DIST_MM, direction_t::DIR_BACKWARD, STP::MOVE::CAL_SPEED_MMPSEC)!=ESP_OK)
+    {
+        tmc_driver->set_normal_param();
+        after_reset_state=STP::stepper_state_t::IDLE;
+        this->set_state(STP::stepper_state_t::FAULT);
+        return;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(STP::MOVE::CAL_BLANKING_MS));
+    if(state==STP::stepper_state_t::CALIBRATION) set_stall_intr_enabled(true);
+
+    // this->reset_absolute_pos_accumulator();
+
+    // xSemaphoreTake(global_move_profile->get_mutex(), portMAX_DELAY);
+    // float destination_mm=global_move_profile->get_center_mm();
+    // xSemaphoreGive(global_move_profile->get_mutex());
+    // move_to(destination_mm);
 }
 
 void stepper_t::park()
@@ -279,7 +342,7 @@ void stepper_t::start_oscillations()
 
     xSemaphoreGive(move_profile->get_mutex());
 
-    if(move_to((float)(first_full_stroke->abs_peak_enctck)*STP_MM_PER_ENCTCK)!=ESP_OK) set_state(STP::stepper_state_t::IDLE);
+    if(move_to((float)(first_full_stroke->abs_peak_enctck)*STATIC_PARAM::MM_PER_ENCTCK)!=ESP_OK) set_state(STP::stepper_state_t::IDLE);
 }
 
 void stepper_t::stop_oscillations()
@@ -289,6 +352,45 @@ void stepper_t::stop_oscillations()
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     move_profile->set_stop_cond(true);
     xSemaphoreGive(move_profile->get_mutex());
+}
+
+void stepper_t::stall_detected_handler()
+{
+    if(state!=STP::stepper_state_t::CALIBRATION) return;
+
+    rmt_disable(rmt_tx);
+    rmt_enable(rmt_tx);
+
+    tmc_driver->set_normal_param();
+
+    if(update_absolute_position_enctck()!=ESP_OK)
+    {
+        after_reset_state=STP::stepper_state_t::IDLE;
+        this->set_state(STP::stepper_state_t::FAULT);
+        return;
+    }
+
+    float measured_screw_mm=fabsf((float)absolute_enctck)*STATIC_PARAM::MM_PER_ENCTCK;
+    absolute_enctck=0;
+
+    xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
+    esp_err_t screw_err=move_profile->set_screw(&measured_screw_mm);
+    float destination_mm=move_profile->get_center_mm();
+    xSemaphoreGive(move_profile->get_mutex());
+
+    if(screw_err!=ESP_OK)
+    {
+        after_reset_state=STP::stepper_state_t::IDLE;
+        this->set_state(STP::stepper_state_t::FAULT);
+        return;
+    }
+
+    this->set_state(STP::stepper_state_t::POSITIONING);
+    if(move_to(destination_mm)!=ESP_OK)
+    {
+        after_reset_state=STP::stepper_state_t::IDLE;
+        this->set_state(STP::stepper_state_t::FAULT);
+    }
 }
 
 void stepper_t::start_procedure()
@@ -341,7 +443,7 @@ void stepper_t::continue_osc()
         if((change_flags&(1<<STP_CHNGEFLG_CENT))!=0x00)//center change
         {
             stroke_t *stroke1=move_profile->get_stroke(1);
-            float new_peak=(float)(stroke1->abs_peak_enctck)/STP_ENCTCK_PER_MM;
+            float new_peak=(float)(stroke1->abs_peak_enctck)/STATIC_PARAM::ENCTCK_PER_MM;
             xSemaphoreGive(move_profile->get_mutex());
             
             set_state(STP::stepper_state_t::OSC_START);
@@ -368,32 +470,31 @@ void stepper_t::continue_osc()
         else    
             error_enctck=absolute_enctck-prev_stroke->abs_peak_enctck;
 
-        int32_t error_steps=(int32_t)((float)error_enctck/STP_ENCTCK_PER_USTEP);
+        int32_t error_steps=(int32_t)((float)error_enctck/STATIC_PARAM::ENCTCK_PER_USTEP);
         
-
         //error counter
-        if(error_steps>STP_OSC_CORRSTA_THR_STEPS)
+        if(error_steps>STP::MOVE::CORRSTA_THR_STEPS)
             prev_stroke->errors_sign_num++;//undershoot
-        else if(error_steps<-STP_OSC_CORRSTA_THR_STEPS)
+        else if(error_steps<-STP::MOVE::CORRSTA_THR_STEPS)
             prev_stroke->errors_sign_num--;
         else prev_stroke->errors_sign_num=0;
 
         //apply static correction
-        if(prev_stroke->errors_sign_num>=STP_OSC_CORRSTA_THR_PERIODS)
+        if(prev_stroke->errors_sign_num>=STP::MOVE::CORRSTA_THR_PERIODS)
         {//consistent undeshoot
             prev_stroke->errors_sign_num=0;
-            prev_stroke->steps_corr_static+=STP_OSC_CORRSTA_CRMNT_STEPS;
+            prev_stroke->steps_corr_static+=STP::MOVE::CORRSTA_CRMNT_STEPS;
 
-            if(prev_stroke->steps_corr_static>STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
-                prev_stroke->steps_corr_static=STP_OSC_CORRSTA_MAX_STEPS;
+            if(prev_stroke->steps_corr_static>STP::MOVE::CORRSTA_MAX_STEPS)//anti-windup check
+                prev_stroke->steps_corr_static=STP::MOVE::CORRSTA_MAX_STEPS;
 
-        }else if(prev_stroke->errors_sign_num<=-STP_OSC_CORRSTA_THR_PERIODS)
+        }else if(prev_stroke->errors_sign_num<=-STP::MOVE::CORRSTA_THR_PERIODS)
         {//consistent overshoot
             prev_stroke->errors_sign_num=0;
-            prev_stroke->steps_corr_static-=STP_OSC_CORRSTA_CRMNT_STEPS;
+            prev_stroke->steps_corr_static-=STP::MOVE::CORRSTA_CRMNT_STEPS;
 
-            if(prev_stroke->steps_corr_static<-STP_OSC_CORRSTA_MAX_STEPS)//anti-windup check
-                prev_stroke->steps_corr_static=-STP_OSC_CORRSTA_MAX_STEPS;
+            if(prev_stroke->steps_corr_static<-STP::MOVE::CORRSTA_MAX_STEPS)//anti-windup check
+                prev_stroke->steps_corr_static=-STP::MOVE::CORRSTA_MAX_STEPS;
         }
     }
 
@@ -407,10 +508,10 @@ void stepper_t::continue_osc()
     set_direction(next_stroke->direction);
 
     int32_t diff_enctck=next_stroke->abs_peak_enctck-absolute_enctck;
-    int32_t _steps=(int32_t)(fabsf((float)(diff_enctck)/STP_ENCTCK_PER_USTEP));
+    int32_t _steps=(int32_t)(fabsf((float)(diff_enctck)/STATIC_PARAM::ENCTCK_PER_USTEP));
     int32_t steps_to_target=_steps+next_stroke->steps_corr_static;
 
-    if(steps_to_target<1 || steps_to_target>STP_MAX_STROKE_STEPS) 
+    if(steps_to_target<1 || steps_to_target>STP::MOVE::MAX_STROKE_STEPS) 
     {
         set_state(STP::stepper_state_t::IDLE);
         ESP_LOGW("OSC", "Step_error %d", steps_to_target);
@@ -440,7 +541,7 @@ esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
     uint32_t total_time_us=(uint32_t)(distance/speed_mmpsec*1000000.0f);
     
     moveto_corr_retry_cntr=0;
-    moveto_corr_dest_enctck=(int32_t)(destination_mm*STP_ENCTCK_PER_MM);
+    moveto_corr_dest_enctck=(int32_t)(destination_mm*STATIC_PARAM::ENCTCK_PER_MM);
 
     moveto_corr_last_step_time=2;
 
@@ -456,15 +557,15 @@ esp_err_t stepper_t::move_to(float destination_mm, float speed_mmpsec)
 uint8_t stepper_t::correct_move_to()
 {
     //reached number of retries limit
-    if(moveto_corr_retry_cntr>=STP_MOVETO_CORR_MAX_RETRY) return 0; 
+    if(moveto_corr_retry_cntr>=STP::MOVE::CORR_MAX_RETRY) return 0; 
 
     if(this->update_absolute_position_enctck()!=ESP_OK) return 2; //bus fail, stop correction
 
     int32_t error_enctk=moveto_corr_dest_enctck-absolute_enctck;
-    float abs_error_mm=fabsf(float(error_enctk)*STP_MM_PER_ENCTCK);
+    float abs_error_mm=fabsf(float(error_enctk)*STATIC_PARAM::MM_PER_ENCTCK);
 
     //satifactory position reached
-    if(abs_error_mm<=STP_MOVETO_CORR_POS_TOLERANACE_MM) return 1; 
+    if(abs_error_mm<=STP::MOVE::CORR_POS_TOLERANACE_MM) return 1; 
     
     //correction
     moveto_corr_retry_cntr++;
@@ -483,7 +584,7 @@ uint8_t stepper_t::correct_move_to()
 
     if(rmt_transmit(rmt_tx, copy_encoder, &stroke_steady, sizeof(stroke_steady), &rmt_tx_cfg)!=ESP_OK) 
             return 2;//stop correction (error)
-    else    return STP_MOVETO_CORR_RETVAL_CONTINUE;//continue correction/one more check
+    else    return STP::MOVE::RETVAL_CONTINUE;//continue correction/one more check
 }
 
 //low level relative move function
@@ -498,7 +599,7 @@ esp_err_t stepper_t::move(float distance, direction_t direction, uint32_t total_
 esp_err_t stepper_t::execute_move(uint32_t steps, direction_t direction, uint32_t total_time_us, uint16_t* last_step_time)
 {
     //command rejection in higher level
-    if(steps>STP_MAX_STROKE_STEPS || steps==0 || total_time_us==0) return ESP_ERR_INVALID_ARG;
+    if(steps>STP::MOVE::MAX_STROKE_STEPS || steps==0 || total_time_us==0) return ESP_ERR_INVALID_ARG;
     set_direction(direction);
 
     uint32_t ramp_steps=steps/4;
@@ -563,7 +664,7 @@ void stepper_t::reset_absolute_pos_accumulator()
     xSemaphoreGive(move_profile->get_mutex());
 
     as56_get_raw_angle(enc, &last_raw_enctck);
-    absolute_enctck=screw*STP_ENCTCK_PER_MM;//replace with homing
+    absolute_enctck=screw*STATIC_PARAM::ENCTCK_PER_MM;
     update_absolute_position_enctck();
 }
 
@@ -605,3 +706,41 @@ void stepper_t::set_state(STP::stepper_state_t new_state)
         
     }
 }
+
+esp_err_t stepper_t::move_constant(float distance, direction_t direction, float speed_mmpsec)
+{
+    if(state==STP::stepper_state_t::IDLE || state==STP::stepper_state_t::PARKED || state==STP::stepper_state_t::FAULT) return ESP_ERR_INVALID_STATE;
+    if(distance<=0.0f || speed_mmpsec<=0.0f) return ESP_ERR_INVALID_ARG;
+
+    uint32_t steps=distance_to_uSteps(distance);
+    if(steps==0) return ESP_ERR_INVALID_ARG;
+
+    uint32_t total_time_us=(uint32_t)((distance/speed_mmpsec)*1000000.0f);
+    uint16_t step_time=total_time_us/steps;
+    if(step_time<2) step_time=2;
+
+    set_direction(direction);
+    stroke_steady.duration0=step_time/2;
+    stroke_steady.duration1=step_time-stroke_steady.duration0;
+
+    rmt_transmit_config_t rmt_tx_cfg={};
+    rmt_tx_cfg.loop_count=steps;
+
+    return rmt_transmit(rmt_tx, copy_encoder, &stroke_steady, sizeof(stroke_steady), &rmt_tx_cfg);
+}
+
+void stepper_t::set_stall_intr_enabled(bool _enabled)
+{
+    if(_enabled) gpio_intr_enable(TMC::GPIOS::DIAG);
+    else gpio_intr_disable(TMC::GPIOS::DIAG);
+}
+
+#if DEBUG_TMC_SG_MONITOR
+esp_err_t stepper_t::debug_poll_calib(uint16_t *sg_result, uint32_t *tstep)
+{
+    update_absolute_position_enctck();
+    esp_err_t err=tmc_driver->benchtest_read_sg_result(sg_result);
+    if(err!=ESP_OK) return err;
+    return tmc_driver->benchtest_read_tstep(tstep);
+}
+#endif

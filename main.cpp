@@ -1,4 +1,5 @@
 #include "header.h"
+#include <math.h>
 
 TaskHandle_t task_STP_handle;
 TaskHandle_t task_COM_handle;
@@ -45,4 +46,20 @@ extern "C" void app_main(void)
     
     configASSERT(xTaskCreate(task_stp_main, "STP", 8192, NULL, 1, &task_STP_handle)==pdPASS);
     configASSERT(xTaskCreate(task_com_main, "COM", 8192, NULL, 2, &task_COM_handle)==pdPASS);
+
+    #if DEBUG_TMC_SG_MONITOR
+    uint16_t sg_val=0;
+    uint32_t tstep_val=0;
+    while(true)
+    {
+        xSemaphoreTake(stepper->get_mutex(), portMAX_DELAY);
+        if(stepper->get_state()==STP::stepper_state_t::CALIBRATION)
+        {
+            if(stepper->debug_poll_calib(&sg_val, &tstep_val)==ESP_OK)
+                ESP_LOGI("SG_MON", "SG=%u TSTEP=%lu dist=%.2f", sg_val, tstep_val, fabsf(stepper->get_current_pos_mm()));
+        }
+        xSemaphoreGive(stepper->get_mutex());
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+    #endif
 }

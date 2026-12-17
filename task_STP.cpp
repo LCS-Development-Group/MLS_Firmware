@@ -242,6 +242,7 @@ void stepper_t::move_finished_handler()
             tmc_driver->set_normal_param();
             after_reset_state=STP::stepper_state_t::IDLE;
             set_state(STP::stepper_state_t::FAULT);
+            ESP_LOGW("STP", "Move fin in calib");
             break;
 
 
@@ -264,6 +265,7 @@ void stepper_t::estop()
     tmc_driver->set_normal_param();
     after_reset_state=STP::stepper_state_t::IDLE;
     set_state(STP::stepper_state_t::FAULT);
+    ESP_LOGW("FAULT", "estop");
 }
 
 void stepper_t::reset()
@@ -284,6 +286,7 @@ void stepper_t::pick_up()
         this->set_enabled(false);
         after_reset_state=STP::stepper_state_t::PARKED;
         set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "set_calib");
         return;
     }
 
@@ -293,6 +296,7 @@ void stepper_t::pick_up()
         after_reset_state=STP::stepper_state_t::PARKED;
         this->set_enabled(false);
         this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "get angle");
         return;
     }
     absolute_enctck=0;
@@ -302,6 +306,7 @@ void stepper_t::pick_up()
         tmc_driver->set_normal_param();
         after_reset_state=STP::stepper_state_t::IDLE;
         this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "set_normal");
         return;
     }
 
@@ -367,11 +372,21 @@ void stepper_t::stall_detected_handler()
     {
         after_reset_state=STP::stepper_state_t::IDLE;
         this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT","update abs in stall");
         return;
     }
 
-    float measured_screw_mm=fabsf((float)absolute_enctck)*STATIC_PARAM::MM_PER_ENCTCK;
-    absolute_enctck=0;
+    if(absolute_enctck>5)
+    {
+        after_reset_state=STP::stepper_state_t::IDLE;
+        this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "enc wrap/dir err: %ld", (long)absolute_enctck);
+        return;
+    }
+
+    float total_travel_mm=(absolute_enctck<0)?((float)(-absolute_enctck)*STATIC_PARAM::MM_PER_ENCTCK):0.0f;
+    float measured_screw_mm=total_travel_mm-STATIC_PARAM::HARDSTOP_OFFSET_MM;
+    absolute_enctck=-(int32_t)lroundf(STATIC_PARAM::HARDSTOP_OFFSET_MM/STATIC_PARAM::MM_PER_ENCTCK);
 
     xSemaphoreTake(move_profile->get_mutex(), portMAX_DELAY);
     esp_err_t screw_err=move_profile->set_screw(&measured_screw_mm);
@@ -382,6 +397,7 @@ void stepper_t::stall_detected_handler()
     {
         after_reset_state=STP::stepper_state_t::IDLE;
         this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "set screw err: %.3f", measured_screw_mm);
         return;
     }
 
@@ -390,6 +406,7 @@ void stepper_t::stall_detected_handler()
     {
         after_reset_state=STP::stepper_state_t::IDLE;
         this->set_state(STP::stepper_state_t::FAULT);
+        ESP_LOGW("FAULT", "move to");
     }
 }
 

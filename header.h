@@ -36,11 +36,11 @@ extern TaskHandle_t task_COM_handle;
 extern QueueHandle_t task_COM_queue;
 
 #define DEBUG_GATHER_ENC_DATA       false
-#define DEBUG_MOV_OVERRIDE_MSG      true
+#define DEBUG_MOV_OVERRIDE_MSG      false
 #define DEBUG_AS56_MISSING_FAIL     false
 #define DEBUG_TMC22_MISSING_FAIL    false
 #define SETTING_MOTOR_REVERSE       false
-#define DEBUG_TMC_SG_MONITOR        true
+#define DEBUG_TMC_SG_MONITOR        false
 
 /*TMC2209 stepper motor driver*/
 //https://www.analog.com/media/en/technical-documentation/data-sheets/tmc2209_datasheet_rev1.09.pdf
@@ -143,7 +143,8 @@ public:
 namespace STATIC_PARAM
 {
     constexpr uint8_t USTEP_MULT        =16;
-    constexpr float TABLE_FULL_LEN_MM   =25.0f;
+    constexpr float HARDSTOP_OFFSET_MM  =1.8f;//hardstop is further than the end of the screw
+    constexpr float TABLE_FULL_LEN_MM   =25.0f+STATIC_PARAM::HARDSTOP_OFFSET_MM;
     constexpr float PINION_CIRC         =47.123f;
     constexpr uint8_t FULLSTEPS_PER_ROT =200;
     constexpr float USTEPS_PER_MM       =4.244f*USTEP_MULT;
@@ -293,7 +294,7 @@ namespace STP
         constexpr uint8_t RETVAL_CONTINUE           =3;
         constexpr uint16_t MAX_STROKE_STEPS     =3200; //arbitrary - at 16 ustep_mult this is a full rotation (47.123 mm of translation)
 
-        constexpr float CAL_MAX_DIST_MM         =26.0f; //more than actual stage length
+        constexpr float CAL_MAX_DIST_MM         =28.0f; //more than actual stage length
         constexpr float CAL_SPEED_MMPSEC        =10.0f;
         constexpr uint8_t CAL_BLANKING_MS       =60;
     };
